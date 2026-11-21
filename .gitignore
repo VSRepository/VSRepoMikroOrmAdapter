@@ -1,0 +1,26 @@
+node_modules/
+.vscode/
+dist/
+.env
+*.log
+
+.gemini/
+.cursor/
+.codex/
+.claude/
+.antigravity/
+.aiox-core/
+.agents/
+.windsurf/
+
+teste.js
+teste.ts
+teste-class.ts
+
+linkedin/
+
+skills-lock.json
+vsrepo-*.tgz
+# .github/workflows/ci.yml
+
+*.db
