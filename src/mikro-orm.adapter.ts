@@ -14,7 +14,7 @@ import {
 } from "vsrepo";
 import { MikroOrmConfig } from "./types/mikro-orm-config.type.js";
 import { resolveIsolationLevel } from "./resolvers/isolation-level.resolver.js";
-import { SqlEntityManager, EntityMetadata, EntityName, EntityProperty, raw, RequestContext } from "@mikro-orm/sql";
+import { SqlEntityManager, EntityMetadata, EntityName, EntityProperty, raw, LockMode } from "@mikro-orm/sql";
 
 export class VSRepoMikroOrmAdapter<
     Entity,
@@ -26,22 +26,18 @@ export class VSRepoMikroOrmAdapter<
     private readonly entity: EntityName;
     private readonly pkProp: EntityProperty;
     private readonly entityMetadata: EntityMetadata;
-    private readonly quotedTableName: string;
-    private readonly connectionName?: string;
 
     constructor(em: Em, config: MikroOrmConfig<Entity>) {
         super();
 
         this.defaultEm = em;
         this.entity = config.entity;
-        this.connectionName = config.connectionName;
 
         this.entityMetadata = em.getMetadata(this.entity);
 
         this.pkProp = this.entityMetadata.getPrimaryProp();
-        // console.log(this.entityMetadata.getPrimaryProp());
-        // console.log(this.entityMetadata.properties);
-        this.quotedTableName = this.getQuotedTableName();
+
+        // Todo: calcular provider e lançar em providers nao suportados
     }
 
     static override setGlobalConfig(config: unknown): void {
@@ -57,14 +53,6 @@ export class VSRepoMikroOrmAdapter<
             isolationLevel: options?.isolationLevel && resolveIsolationLevel(options.isolationLevel),
             signal: options?.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined,
         });
-    }
-
-    private getQuotedTableName(): string {
-        const platform = this.em.getPlatform();
-
-        const table = platform.quoteIdentifier(this.entityMetadata.tableName);
-
-        return this.entityMetadata.schema ? `${platform.quoteIdentifier(this.entityMetadata.schema)}.${table}` : table;
     }
 
     private getQuotedColumnName(propertyName: any): string {
@@ -83,7 +71,7 @@ export class VSRepoMikroOrmAdapter<
     }
 
     private get em(): Em {
-        return (RequestContext.getEntityManager(this.connectionName) as Em) ?? this.defaultEm;
+        return this.defaultEm.getContext();
     }
 
     private get pkName(): string {
@@ -118,28 +106,62 @@ export class VSRepoMikroOrmAdapter<
         return result as R;
     }
 
-    findOne(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity | null> {
-        throw new Error("Method not implemented.");
+    async findOne(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity | null> {
+        const em: Em = options?.db ?? this.em;
+
+        // Todo: respeitar o relations/relationsOptions/select fornecido e criar o parser do where
+        return await em.findOne(this.entity, where);
     }
 
-    findOneOrThrow(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity> {
-        throw new Error("Method not implemented.");
+    async findOneOrThrow(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity> {
+        const em: Em = options?.db ?? this.em;
+
+        // Todo: respeitar o relations/relationsOptions/select fornecido e criar o parser do where
+        // Todo: criar mapper de erro para converter erros do Mikro ORM em VSRepoAdapterError
+        return await em.findOneOrFail(this.entity, where);
     }
 
-    findMany(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity[]> {
-        throw new Error("Method not implemented.");
+    async findMany(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity[]> {
+        const em: Em = options?.db ?? this.em;
+
+        return await em.find(this.entity, where);
+    }
+
+    private async runTransactional<R>(em: Em | undefined, fn: (tx: Em) => Promise<R>): Promise<R> {
+        const manager = em ?? this.em;
+
+        return await (manager.isInTransaction() ? fn(manager) : manager.transactional(fn));
     }
 
     async save(obj: DeepPartial<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
         throw new Error("Method not implemented.");
     }
 
-    saveMany(objs: DeepPartial<Entity>[], options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity[]> {
+    async saveMany(objs: DeepPartial<Entity>[], options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity[]> {
         throw new Error("Method not implemented.");
     }
 
-    create(obj: DeepPartial<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
-        throw new Error("Method not implemented.");
+    async create(obj: DeepPartial<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
+        return await this.runTransactional(options?.db, async tx => {
+            const entity = tx.create(this.entity, obj as any);
+
+            await tx.flush();
+
+            if (options?.relations || options?.select) {
+                // Todo: respeitar o relations/relationsOptions/select fornecido
+                const found = await tx.findOne(this.entity, entity[this.pkName]);
+
+                if (!found) {
+                    // Todo: lançar VSRepoAdapterError
+                    throw new Error("Entity not found");
+                }
+
+                return found;
+            }
+
+            // * O fim da transação já faz o flush, então a entidade já volta com id
+            return entity;
+        });
     }
 
     async createMany(
@@ -163,36 +185,99 @@ export class VSRepoMikroOrmAdapter<
         return { count: result.affectedRows };
     }
 
-    createManyReturning(
+    async createManyReturning(
         objs: DeepPartial<Entity>[],
         options?: WithIgnoreConflicts<SimpleAdapterMethodOptions<Entity>>,
     ): Promise<Entity[]> {
-        throw new Error("Method not implemented.");
+        return await this.runTransactional(options?.db, async tx => {
+            if (options?.ignoreConflicts) {
+                const entities = await tx.upsertMany(this.entity, objs);
+
+                if (entities.length && (options?.relations || options?.select)) {
+                    // Todo: respeitar o relations/relationsOptions/select fornecido
+                    return await tx.find(
+                        this.entity,
+                        entities.map(_ => _[this.pkName]),
+                        {},
+                    );
+                }
+
+                return entities;
+            } else {
+                const pks = await tx.insertMany(this.entity, objs);
+
+                if (pks.length === 0) return [];
+
+                // Todo: respeitar o relations/relationsOptions/select fornecido
+                return await tx.find(this.entity, pks, {});
+            }
+        });
     }
 
-    delete(where: VSRepoWhere<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
-        throw new Error("Method not implemented.");
+    async delete(where: VSRepoWhere<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
+        return await this.runTransactional(options?.db, async tx => {
+            // Todo: respeitar o relations/relationsOptions/select fornecido e criar o parser do where
+            const entity = await tx.findOne(this.entity, where);
+
+            if (!entity) {
+                // Todo: lançar VSRepoAdapterError
+                throw new Error("Entity not found");
+            }
+
+            tx.remove(entity);
+            await tx.flush();
+
+            return entity;
+        });
     }
 
     async deleteMany(where: VSRepoWhere<Entity>, options?: RestrictAdapterMethodOptions<Entity>): Promise<CountResult> {
         const em: Em = options?.db ?? this.em;
 
         // Todo: Criar parser do where
-        const result = await em.nativeDelete(this.entity, {});
+        const result = await em.nativeDelete(this.entity, where);
 
         return { count: result };
     }
 
-    deleteManyReturning(where: VSRepoWhere<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity[]> {
-        throw new Error("Method not implemented.");
+    async deleteManyReturning(
+        where: VSRepoWhere<Entity>,
+        options?: SimpleAdapterMethodOptions<Entity>,
+    ): Promise<Entity[]> {
+        return await this.runTransactional(options?.db, async tx => {
+            // Todo: Criar parser do where
+            const entities = await tx.find(this.entity, where);
+
+            for (const entity of entities) {
+                tx.remove(entity);
+            }
+
+            await tx.flush();
+
+            return entities;
+        });
     }
 
-    update(
+    async update(
         where: VSRepoWhere<Entity>,
         obj: DeepPartial<Entity>,
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity> {
-        throw new Error("Method not implemented.");
+        return await this.runTransactional(options?.db, async tx => {
+            // Todo: respeitar o relations/relationsOptions/select fornecido e criar o parser do where
+            const entity = await tx.findOne(this.entity, where);
+
+            if (!entity) {
+                // Todo: lançar VSRepoAdapterError
+                throw new Error("Entity not found");
+            }
+
+            tx.assign(entity, obj as any);
+
+            await tx.flush();
+
+            return entity;
+        });
     }
 
     async updateMany(
@@ -203,31 +288,44 @@ export class VSRepoMikroOrmAdapter<
         const em: Em = options?.db ?? this.em;
 
         // Todo: Criar parser do where
-        const result = await em.nativeUpdate(this.entity, {}, obj as any);
+        const result = await em.nativeUpdate(this.entity, where, obj as any);
 
         return { count: result };
     }
 
-    updateManyReturning(
+    async updateManyReturning(
         where: VSRepoWhere<Entity>,
         obj: DeepPartial<Entity>,
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity[]> {
-        throw new Error("Method not implemented.");
+        return await this.runTransactional(options?.db, async tx => {
+            // Todo: Criar parser do where
+            // ? Avaliar necessidade do PESSIMISTIC_WRITE
+            const entities = await tx.find(this.entity, where, { lockMode: LockMode.PESSIMISTIC_WRITE });
+
+            const pks = entities.map(_ => _[this.pkName]);
+
+            if (pks.length === 0) return [];
+
+            await tx.nativeUpdate(this.entity, pks, obj as any);
+
+            // Todo: Respeitar o relations/relationsOptions/select fornecido
+            return await tx.find(this.entity, pks, { refresh: true });
+        });
     }
 
     async count(where?: VSRepoWhere<Entity>, options?: RestrictAdapterMethodOptions<Entity>): Promise<number> {
         const em: Em = options?.db ?? this.em;
 
         // Todo: Criar parser do where
-        return await em.count(this.entity, {});
+        return await em.count(this.entity, where);
     }
 
     async exists(where?: VSRepoWhere<Entity>, options?: RestrictAdapterMethodOptions<Entity>): Promise<boolean> {
         const em: Em = options?.db ?? this.em;
 
         // Todo: Criar parser do where
-        const result = await em.findOne(this.entity, {}, { fields: [this.pkName] as any });
+        const result = await em.findOne(this.entity, where, { fields: [this.pkName] as any });
         return result !== null;
     }
 
@@ -240,40 +338,64 @@ export class VSRepoMikroOrmAdapter<
         throw new Error("Method not implemented.");
     }
 
-    incrementOne<K extends NumericKeys<Entity>>(
+    private async atomicUpdate<K extends NumericKeys<Entity>>(
+        operation: "+" | "-" | "*" | "/",
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
-        options?: SimpleAdapterMethodOptions<Entity>,
+        options: SimpleAdapterMethodOptions<Entity> | undefined,
     ): Promise<Entity> {
-        throw new Error("Method not implemented.");
+        return await this.runTransactional(options?.db, async tx => {
+            // Todo: respeitar o relations/relationsOptions/select fornecido e criar o parser do where
+            const entity = await tx.findOne(this.entity, where);
+
+            if (!entity) {
+                // Todo: lançar VSRepoAdapterError
+                throw new Error("Entity not found");
+            }
+
+            entity[field] = raw(`${this.getQuotedColumnName(field)} ${operation} ?`, [value]);
+
+            await tx.flush();
+
+            return entity;
+        });
     }
 
-    decrementOne<K extends NumericKeys<Entity>>(
+    async incrementOne<K extends NumericKeys<Entity>>(
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity> {
-        throw new Error("Method not implemented.");
+        return await this.atomicUpdate("+", field, value, where, options);
     }
 
-    multiplyOne<K extends NumericKeys<Entity>>(
+    async decrementOne<K extends NumericKeys<Entity>>(
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity> {
-        throw new Error("Method not implemented.");
+        return await this.atomicUpdate("-", field, value, where, options);
     }
 
-    divideOne<K extends NumericKeys<Entity>>(
+    async multiplyOne<K extends NumericKeys<Entity>>(
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity> {
-        throw new Error("Method not implemented.");
+        return await this.atomicUpdate("*", field, value, where, options);
+    }
+
+    async divideOne<K extends NumericKeys<Entity>>(
+        field: K,
+        value: NonNullable<UnwrapReference<Entity[K]>>,
+        where: VSRepoWhere<Entity>,
+        options?: SimpleAdapterMethodOptions<Entity>,
+    ): Promise<Entity> {
+        return await this.atomicUpdate("/", field, value, where, options);
     }
 
     private async atomicUpdateMany<K extends NumericKeys<Entity>>(
@@ -286,7 +408,7 @@ export class VSRepoMikroOrmAdapter<
         const em: Em = options?.db ?? this.em;
 
         // Todo: Criar parser do where
-        const result = await em.nativeUpdate(this.entity, {}, {
+        const result = await em.nativeUpdate(this.entity, where, {
             [field]: raw(`${this.getQuotedColumnName(field)} ${operation} ?`, [value]),
         } as any);
 
@@ -341,7 +463,7 @@ export class VSRepoMikroOrmAdapter<
         const result = await em
             .createQueryBuilder(this.entity)
             .select(raw(`${operation}(${this.getQuotedColumnName(field)}) as aggregated`))
-            .where({})
+            .where(where as any)
             .execute<{ aggregated: unknown }>("get");
 
         return result.aggregated != null ? Number(result.aggregated) : null;
@@ -384,6 +506,7 @@ export class VSRepoMikroOrmAdapter<
     }
 
     getPlaceholder(index: number): string {
+        // Todo: Retornar placeholder baseado no driver
         throw new Error("Method not implemented.");
     }
 }

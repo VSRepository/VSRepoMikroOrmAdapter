@@ -1,6 +1,5 @@
-import { EntityName } from "@mikro-orm/core";
+import { EntityName } from "@mikro-orm/sql";
 
 export interface MikroOrmConfig<T> {
-    entity: EntityName;
-    connectionName?: string;
+    entity: EntityName<T>;
 }
