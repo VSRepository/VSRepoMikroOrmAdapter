@@ -1,4 +1,5 @@
 import {
+    AdapterErrorCode,
     AdapterMethodOptions,
     AdapterQueryOptions,
     CountResult,
@@ -8,6 +9,7 @@ import {
     SimpleAdapterMethodOptions,
     UnwrapReference,
     VSRepoAdapter,
+    VSRepoAdapterError,
     VSRepoTransactionOptions,
     VSRepoWhere,
     WithIgnoreConflicts,
@@ -109,14 +111,14 @@ export class VSRepoMikroOrmAdapter<
     async findOne(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity | null> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: respeitar o relations/relationsOptions/select fornecido e criar o parser do where
+        // Todo: respeitar o relations/relationsOptions/select/pagination/order fornecido e criar o parser do where
         return await em.findOne(this.entity, where);
     }
 
     async findOneOrThrow(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: respeitar o relations/relationsOptions/select fornecido e criar o parser do where
+        // Todo: respeitar o relations/relationsOptions/select/pagination/order fornecido e criar o parser do where
         // Todo: criar mapper de erro para converter erros do Mikro ORM em VSRepoAdapterError
         return await em.findOneOrFail(this.entity, where);
     }
@@ -124,6 +126,7 @@ export class VSRepoMikroOrmAdapter<
     async findMany(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity[]> {
         const em: Em = options?.db ?? this.em;
 
+        // Todo: respeitar o relations/relationsOptions/select/pagination/order fornecido e criar o parser do where
         return await em.find(this.entity, where);
     }
 
@@ -133,12 +136,70 @@ export class VSRepoMikroOrmAdapter<
         return await (manager.isInTransaction() ? fn(manager) : manager.transactional(fn));
     }
 
+    /**
+     * `createManyReturning` com `ignoreConflicts` depende de `INSERT ... ON CONFLICT DO NOTHING ... RETURNING`,
+     * para devolver apenas as linhas realmente inseridas. Rejeita com `NOT_SUPPORTED` nos bancos sem `RETURNING`
+     * (ex: MySQL e SQL Server), em vez de devolver linhas que não foram criadas.
+     */
+    private assertIgnoreConflictsReturningSupported(db: Em | undefined): void {
+        const platform = (db ?? this.em).getPlatform();
+
+        if (platform.usesReturningStatement()) return;
+
+        throw new VSRepoAdapterError(
+            "The 'ignoreConflicts' option of 'createManyReturning' is not supported by this database, since it " +
+                "requires INSERT ... ON CONFLICT DO NOTHING ... RETURNING to know which rows were actually inserted. " +
+                "Remove 'ignoreConflicts' to run it without skipping conflicts.",
+            AdapterErrorCode.NOT_SUPPORTED,
+            null,
+        );
+    }
+
     async save(obj: DeepPartial<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
-        throw new Error("Method not implemented.");
+        const data = obj as any;
+        const pk = data[this.pkName];
+
+        return await this.runTransactional(options?.db, async tx => {
+            const existing = pk === undefined ? null : await tx.findOne(this.entity, pk);
+
+            let entity;
+
+            if (existing) {
+                entity = tx.assign(existing, data, { ignoreUndefined: true });
+            } else {
+                entity = tx.create(this.entity, data);
+            }
+
+            await tx.flush();
+
+            if (options?.relations || options?.select) {
+                // Todo: respeitar o relations/relationsOptions/select fornecido
+                const found = await tx.findOne(this.entity, entity[this.pkName]);
+
+                if (!found) {
+                    // Todo: lançar VSRepoAdapterError
+                    throw new Error("Entity not found");
+                }
+
+                return found;
+            }
+
+            return entity;
+        });
     }
 
     async saveMany(objs: DeepPartial<Entity>[], options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity[]> {
-        throw new Error("Method not implemented.");
+        if (objs.length === 0) return [];
+
+        return await this.runTransactional(options?.db, async tx => {
+            const saved: Entity[] = [];
+
+            for (const obj of objs) {
+                saved.push(await this.save(obj, { ...options, db: tx }));
+            }
+
+            return saved;
+        });
     }
 
     async create(obj: DeepPartial<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
@@ -189,28 +250,32 @@ export class VSRepoMikroOrmAdapter<
         objs: DeepPartial<Entity>[],
         options?: WithIgnoreConflicts<SimpleAdapterMethodOptions<Entity>>,
     ): Promise<Entity[]> {
+        if (options?.ignoreConflicts) {
+            this.assertIgnoreConflictsReturningSupported(options.db);
+        }
+
+        if (objs.length === 0) return [];
+
         return await this.runTransactional(options?.db, async tx => {
+            let pks: unknown[];
+
             if (options?.ignoreConflicts) {
-                const entities = await tx.upsertMany(this.entity, objs);
+                const rows = await tx
+                    .createQueryBuilder(this.entity)
+                    .insert(objs)
+                    .onConflict()
+                    .ignore()
+                    .returning([this.pkName])
+                    .execute<any[]>("all");
 
-                if (entities.length && (options?.relations || options?.select)) {
-                    // Todo: respeitar o relations/relationsOptions/select fornecido
-                    return await tx.find(
-                        this.entity,
-                        entities.map(_ => _[this.pkName]),
-                        {},
-                    );
-                }
-
-                return entities;
+                pks = rows.map(row => row[this.pkName]);
             } else {
-                const pks = await tx.insertMany(this.entity, objs);
-
-                if (pks.length === 0) return [];
-
-                // Todo: respeitar o relations/relationsOptions/select fornecido
-                return await tx.find(this.entity, pks, {});
+                pks = await tx.insertMany(this.entity, objs);
             }
+
+            if (pks.length === 0) return [];
+
+            return await tx.find(this.entity, pks);
         });
     }
 
@@ -272,7 +337,7 @@ export class VSRepoMikroOrmAdapter<
                 throw new Error("Entity not found");
             }
 
-            tx.assign(entity, obj as any);
+            tx.assign(entity, obj as any, { ignoreUndefined: true });
 
             await tx.flush();
 
@@ -329,13 +394,36 @@ export class VSRepoMikroOrmAdapter<
         return result !== null;
     }
 
-    upsert(
+    async upsert(
         where: VSRepoWhere<Entity>,
         create: DeepPartial<Entity>,
         update: DeepPartial<Entity>,
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity> {
-        throw new Error("Method not implemented.");
+        return await this.runTransactional(options?.db, async tx => {
+            // Todo: criar parser do where
+            const existing = await tx.findOne(this.entity, where);
+
+            const entity = existing
+                ? tx.assign(existing, update as any, { ignoreUndefined: true })
+                : tx.create(this.entity, create as any);
+
+            await tx.flush();
+
+            if (options?.relations || options?.select) {
+                // Todo: respeitar o relations/relationsOptions/select fornecido
+                const found = await tx.findOne(this.entity, entity[this.pkName]);
+
+                if (!found) {
+                    // Todo: lançar VSRepoAdapterError
+                    throw new Error("Entity not found");
+                }
+
+                return found;
+            }
+
+            return entity;
+        });
     }
 
     private async atomicUpdate<K extends NumericKeys<Entity>>(
