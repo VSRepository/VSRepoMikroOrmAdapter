@@ -72,7 +72,8 @@
     "format:docs:check": "prettier --check \"./*.md\"",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:cov": "vitest run --coverage"
+    "test:cov": "vitest run --coverage",
+    "full-validation": "bun run typecheck && bun run lint && bun run format:check && bun run test"
   },
   "type": "module",
   "types": "./dist/index.d.ts"

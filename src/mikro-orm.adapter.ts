@@ -5,6 +5,8 @@ import {
     CountResult,
     DeepPartial,
     NumericKeys,
+    Ordering,
+    Pagination,
     RestrictAdapterMethodOptions,
     SimpleAdapterMethodOptions,
     UnwrapReference,
@@ -14,9 +16,21 @@ import {
     VSRepoWhere,
     WithIgnoreConflicts,
 } from "vsrepo";
-import { MikroOrmConfig } from "./types/mikro-orm-config.type.js";
+import { MikroOrmConfig, MikroOrmLockMode } from "./types/mikro-orm-config.type.js";
 import { resolveIsolationLevel } from "./resolvers/isolation-level.resolver.js";
-import { SqlEntityManager, EntityMetadata, EntityName, EntityProperty, raw, LockMode } from "@mikro-orm/sql";
+import { parseMikroOrmWhere } from "./parsers/where.parser.js";
+import { parseMikroOrmOrderBy } from "./parsers/order-by.parser.js";
+import { parseMikroOrmPagination } from "./parsers/pagination.parser.js";
+import {
+    BaseMySqlPlatform,
+    EntityMetadata,
+    EntityName,
+    EntityProperty,
+    LockMode,
+    raw,
+    SqlEntityManager,
+    SqlitePlatform,
+} from "@mikro-orm/sql";
 
 export class VSRepoMikroOrmAdapter<
     Entity,
@@ -28,6 +42,9 @@ export class VSRepoMikroOrmAdapter<
     private readonly entity: EntityName;
     private readonly pkProp: EntityProperty;
     private readonly entityMetadata: EntityMetadata;
+    private readonly escapeLikeWildcards: boolean;
+    private readonly manyReturningLockMode: MikroOrmLockMode;
+    private readonly supportsStandaloneOffset: boolean;
 
     constructor(em: Em, config: MikroOrmConfig<Entity>) {
         super();
@@ -38,6 +55,13 @@ export class VSRepoMikroOrmAdapter<
         this.entityMetadata = em.getMetadata(this.entity);
 
         this.pkProp = this.entityMetadata.getPrimaryProp();
+
+        this.escapeLikeWildcards = config.escapeLikeWildcards ?? false;
+        this.manyReturningLockMode = config.manyReturningLockMode ?? LockMode.PESSIMISTIC_WRITE;
+
+        // SQLite e MySQL/MariaDB não aceitam `OFFSET` sem `LIMIT`; os demais (PostgreSQL, SQL Server, Oracle) aceitam.
+        const platform = em.getPlatform();
+        this.supportsStandaloneOffset = !(platform instanceof SqlitePlatform || platform instanceof BaseMySqlPlatform);
 
         // Todo: calcular provider e lançar em providers nao suportados
     }
@@ -80,6 +104,37 @@ export class VSRepoMikroOrmAdapter<
         return this.pkProp.name;
     }
 
+    /** Converte o `Pagination` do usuário em `limit`/`offset` do Mikro ORM. */
+    private parsePagination(pagination: Pagination | undefined) {
+        return parseMikroOrmPagination(pagination, { supportsStandaloneOffset: this.supportsStandaloneOffset });
+    }
+
+    /** Converte o `where` do usuário (`VSRepoWhere`) em um `where` do Mikro ORM. */
+    private parseWhere(where: VSRepoWhere<Entity> | undefined): any {
+        return parseMikroOrmWhere(where, this.entityMetadata, { escapeLikeWildcards: this.escapeLikeWildcards });
+    }
+
+    /**
+     * Busca o primeiro registro que bate com o `where` fornecido pelo usuário, usando `find` com `limit: 1`.
+     *
+     * Diferente do `findOne` do Mikro ORM, aceita `where` vazio (ou `undefined`) e respeita `order` e `offset`,
+     * então devolve o primeiro registro da ordenação pedida. Para buscar por chave primária, use o `findOne`
+     * do Mikro ORM, que aproveita o identity map.
+     */
+    private async findFirst(
+        em: Em,
+        where: VSRepoWhere<Entity> | undefined,
+        options?: { order?: Ordering<Entity>; offset?: number; fields?: string[] },
+    ): Promise<Entity | null> {
+        const [entity] = await em.find(this.entity, this.parseWhere(where), {
+            orderBy: parseMikroOrmOrderBy(options?.order) as any,
+            ...this.parsePagination({ limit: 1, offset: options?.offset }),
+            ...(options?.fields && { fields: options.fields }),
+        });
+
+        return (entity as Entity | undefined) ?? null;
+    }
+
     async runInTransaction<R>(fn: (tx: Em) => Promise<R>, options?: VSRepoTransactionOptions): Promise<R> {
         return await this.em.transactional(fn, {
             isolationLevel: options?.isolationLevel && resolveIsolationLevel(options.isolationLevel),
@@ -111,23 +166,36 @@ export class VSRepoMikroOrmAdapter<
     async findOne(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity | null> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: respeitar o relations/relationsOptions/select/pagination/order fornecido e criar o parser do where
-        return await em.findOne(this.entity, where);
+        // Todo: respeitar o relations/relationsOptions/select fornecido
+        return await this.findFirst(em, where, { order: options?.order, offset: options?.pagination?.offset });
     }
 
     async findOneOrThrow(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: respeitar o relations/relationsOptions/select/pagination/order fornecido e criar o parser do where
+        // Todo: respeitar o relations/relationsOptions/select fornecido
         // Todo: criar mapper de erro para converter erros do Mikro ORM em VSRepoAdapterError
-        return await em.findOneOrFail(this.entity, where);
+        const entity = await this.findFirst(em, where, { order: options?.order, offset: options?.pagination?.offset });
+
+        if (!entity) {
+            throw new VSRepoAdapterError(
+                `${this.entityMetadata.className} not found`,
+                AdapterErrorCode.NOT_FOUND,
+                null,
+            );
+        }
+
+        return entity;
     }
 
     async findMany(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity[]> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: respeitar o relations/relationsOptions/select/pagination/order fornecido e criar o parser do where
-        return await em.find(this.entity, where);
+        // Todo: respeitar o relations/relationsOptions/select fornecido
+        return await em.find(this.entity, this.parseWhere(where), {
+            orderBy: parseMikroOrmOrderBy(options?.order) as any,
+            ...this.parsePagination(options?.pagination),
+        });
     }
 
     private async runTransactional<R>(em: Em | undefined, fn: (tx: Em) => Promise<R>): Promise<R> {
@@ -281,8 +349,8 @@ export class VSRepoMikroOrmAdapter<
 
     async delete(where: VSRepoWhere<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
         return await this.runTransactional(options?.db, async tx => {
-            // Todo: respeitar o relations/relationsOptions/select fornecido e criar o parser do where
-            const entity = await tx.findOne(this.entity, where);
+            // Todo: respeitar o relations/relationsOptions/select fornecido
+            const entity = await this.findFirst(tx, where);
 
             if (!entity) {
                 // Todo: lançar VSRepoAdapterError
@@ -299,19 +367,35 @@ export class VSRepoMikroOrmAdapter<
     async deleteMany(where: VSRepoWhere<Entity>, options?: RestrictAdapterMethodOptions<Entity>): Promise<CountResult> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: Criar parser do where
-        const result = await em.nativeDelete(this.entity, where);
+        const result = await em.nativeDelete(this.entity, this.parseWhere(where));
 
         return { count: result };
     }
 
+    /**
+     * Deletes every record that matches `where` and returns the deleted records.
+     *
+     * It is not a single atomic statement. Inside a transaction, it first selects the matching records (`SELECT`)
+     * and then deletes exactly the ones that were found, by primary key. This way, records inserted after the
+     * selection that start to match `where` are not deleted.
+     *
+     * The selection locks the matched rows (`SELECT ... FOR UPDATE` by default, see
+     * `MikroOrmConfig.manyReturningLockMode`), so other transactions can't change or remove them before they are
+     * deleted, and the returned records are exactly what was deleted. With `LockMode.NONE` no lock is used: a row
+     * changed by another transaction between the selection and the deletion is deleted anyway, and the returned
+     * record may differ from what was actually deleted. A stronger isolation level (e.g. `Serializable`) can be set
+     * through `runInTransaction`.
+     *
+     * Databases without row locks (e.g. SQLite) ignore the lock.
+     */
     async deleteManyReturning(
         where: VSRepoWhere<Entity>,
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity[]> {
         return await this.runTransactional(options?.db, async tx => {
-            // Todo: Criar parser do where
-            const entities = await tx.find(this.entity, where);
+            const entities = await tx.find(this.entity, this.parseWhere(where), {
+                lockMode: this.manyReturningLockMode,
+            });
 
             for (const entity of entities) {
                 tx.remove(entity);
@@ -329,8 +413,8 @@ export class VSRepoMikroOrmAdapter<
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity> {
         return await this.runTransactional(options?.db, async tx => {
-            // Todo: respeitar o relations/relationsOptions/select fornecido e criar o parser do where
-            const entity = await tx.findOne(this.entity, where);
+            // Todo: respeitar o relations/relationsOptions/select fornecido
+            const entity = await this.findFirst(tx, where);
 
             if (!entity) {
                 // Todo: lançar VSRepoAdapterError
@@ -352,21 +436,38 @@ export class VSRepoMikroOrmAdapter<
     ): Promise<CountResult> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: Criar parser do where
-        const result = await em.nativeUpdate(this.entity, where, obj as any);
+        const result = await em.nativeUpdate(this.entity, this.parseWhere(where), obj as any);
 
         return { count: result };
     }
 
+    /**
+     * Updates every record that matches `where` and returns the updated records.
+     *
+     * It is not a single atomic statement (like `UPDATE ... RETURNING`). Inside a transaction, it runs three
+     * steps: a `SELECT` of the primary keys of the matching records, an `UPDATE` of exactly those primary keys and
+     * a final `SELECT` (with `refresh`) that returns the updated values. This way, records inserted after the first
+     * selection that start to match `where` are not updated.
+     *
+     * The first selection locks the matched rows (`SELECT ... FOR UPDATE` by default, see
+     * `MikroOrmConfig.manyReturningLockMode`), so other transactions can't change or remove them before the update
+     * and they keep matching `where`. With `LockMode.NONE` no lock is used: a row changed by another transaction
+     * between the selection and the update is updated even if it no longer matches `where`, and a row removed in
+     * the meantime is missing from the result. A stronger isolation level (e.g. `Serializable`) can be set through
+     * `runInTransaction`.
+     *
+     * Databases without row locks (e.g. SQLite) ignore the lock.
+     */
     async updateManyReturning(
         where: VSRepoWhere<Entity>,
         obj: DeepPartial<Entity>,
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity[]> {
         return await this.runTransactional(options?.db, async tx => {
-            // Todo: Criar parser do where
-            // ? Avaliar necessidade do PESSIMISTIC_WRITE
-            const entities = await tx.find(this.entity, where, { lockMode: LockMode.PESSIMISTIC_WRITE });
+            const entities = await tx.find(this.entity, this.parseWhere(where), {
+                lockMode: this.manyReturningLockMode,
+                fields: [this.pkName] as any,
+            });
 
             const pks = entities.map(_ => _[this.pkName]);
 
@@ -382,15 +483,13 @@ export class VSRepoMikroOrmAdapter<
     async count(where?: VSRepoWhere<Entity>, options?: RestrictAdapterMethodOptions<Entity>): Promise<number> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: Criar parser do where
-        return await em.count(this.entity, where);
+        return await em.count(this.entity, this.parseWhere(where));
     }
 
     async exists(where?: VSRepoWhere<Entity>, options?: RestrictAdapterMethodOptions<Entity>): Promise<boolean> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: Criar parser do where
-        const result = await em.findOne(this.entity, where, { fields: [this.pkName] as any });
+        const result = await this.findFirst(em, where, { fields: [this.pkName] });
         return result !== null;
     }
 
@@ -401,8 +500,7 @@ export class VSRepoMikroOrmAdapter<
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity> {
         return await this.runTransactional(options?.db, async tx => {
-            // Todo: criar parser do where
-            const existing = await tx.findOne(this.entity, where);
+            const existing = await this.findFirst(tx, where);
 
             const entity = existing
                 ? tx.assign(existing, update as any, { ignoreUndefined: true })
@@ -434,8 +532,8 @@ export class VSRepoMikroOrmAdapter<
         options: SimpleAdapterMethodOptions<Entity> | undefined,
     ): Promise<Entity> {
         return await this.runTransactional(options?.db, async tx => {
-            // Todo: respeitar o relations/relationsOptions/select fornecido e criar o parser do where
-            const entity = await tx.findOne(this.entity, where);
+            // Todo: respeitar o relations/relationsOptions/select fornecido
+            const entity = await this.findFirst(tx, where);
 
             if (!entity) {
                 // Todo: lançar VSRepoAdapterError
@@ -495,8 +593,7 @@ export class VSRepoMikroOrmAdapter<
     ): Promise<CountResult> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: Criar parser do where
-        const result = await em.nativeUpdate(this.entity, where, {
+        const result = await em.nativeUpdate(this.entity, this.parseWhere(where), {
             [field]: raw(`${this.getQuotedColumnName(field)} ${operation} ?`, [value]),
         } as any);
 
@@ -547,11 +644,10 @@ export class VSRepoMikroOrmAdapter<
     ): Promise<number | null> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: Criar parser do where
         const result = await em
             .createQueryBuilder(this.entity)
             .select(raw(`${operation}(${this.getQuotedColumnName(field)}) as aggregated`))
-            .where(where as any)
+            .where(this.parseWhere(where))
             .execute<{ aggregated: unknown }>("get");
 
         return result.aggregated != null ? Number(result.aggregated) : null;
