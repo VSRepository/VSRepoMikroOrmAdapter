@@ -15,25 +15,22 @@ import {
     VSRepoTransactionOptions,
     VSRepoWhere,
     WithIgnoreConflicts,
+    getSqlitePlaceholder,
 } from "vsrepo";
 import { MikroOrmConfig, MikroOrmLockMode } from "./types/mikro-orm-config.type.js";
+import { MikroOrmProvider } from "./types/mikro-orm-provider.type.js";
+import { resolveProvider } from "./resolvers/resolve-provider.resolver.js";
 import { resolveIsolationLevel } from "./resolvers/isolation-level.resolver.js";
 import { mapMikroOrmError } from "./resolvers/map-mikro-orm-error.resolver.js";
 import { parseMikroOrmWhere } from "./parsers/where.parser.js";
 import { parseMikroOrmOrderBy } from "./parsers/order-by.parser.js";
 import { parseMikroOrmPagination } from "./parsers/pagination.parser.js";
 import { MikroOrmReadOptions, ReadInput, resolveMikroOrmReadOptions } from "./resolvers/read-options.resolver.js";
-import {
-    BaseMySqlPlatform,
-    EntityMetadata,
-    EntityName,
-    EntityProperty,
-    LockMode,
-    raw,
-    SqlEntityManager,
-    SqlitePlatform,
-} from "@mikro-orm/sql";
+import { EntityMetadata, EntityName, EntityProperty, LockMode, raw, SqlEntityManager } from "@mikro-orm/sql";
 
+/**
+ * @publicApi
+ */
 export class VSRepoMikroOrmAdapter<
     Entity,
     Em extends SqlEntityManager = SqlEntityManager,
@@ -46,6 +43,7 @@ export class VSRepoMikroOrmAdapter<
     private readonly entityMetadata: EntityMetadata;
     private readonly escapeLikeWildcards: boolean;
     private readonly manyReturningLockMode: MikroOrmLockMode;
+    private readonly provider: MikroOrmProvider;
     private readonly supportsStandaloneOffset: boolean;
 
     constructor(em: Em, config: MikroOrmConfig<Entity>) {
@@ -61,11 +59,10 @@ export class VSRepoMikroOrmAdapter<
         this.escapeLikeWildcards = config.escapeLikeWildcards ?? false;
         this.manyReturningLockMode = config.manyReturningLockMode ?? LockMode.PESSIMISTIC_WRITE;
 
-        // SQLite e MySQL/MariaDB não aceitam `OFFSET` sem `LIMIT`; os demais (PostgreSQL, SQL Server, Oracle) aceitam.
-        const platform = em.getPlatform();
-        this.supportsStandaloneOffset = !(platform instanceof SqlitePlatform || platform instanceof BaseMySqlPlatform);
+        this.provider = resolveProvider(em.getPlatform(), config.provider);
 
-        // Todo: calcular provider e lançar em providers nao suportados
+        // SQLite e MySQL/MariaDB não aceitam `OFFSET` sem `LIMIT`; os demais (PostgreSQL, SQL Server, Oracle) aceitam.
+        this.supportsStandaloneOffset = this.provider !== "sqlite" && this.provider !== "mysql";
     }
 
     static override setGlobalConfig(config: unknown): void {
@@ -819,8 +816,13 @@ export class VSRepoMikroOrmAdapter<
         return this.pkName;
     }
 
+    /**
+     * Returns the parameter placeholder at the zero-based `index`. It is always `?`, regardless of the provider:
+     * MikroORM does not send the query with the driver's native parameters (`$1`, `@P1`, etc.); instead, it
+     * replaces each `?` with the value escaped by the platform before execution (`em.execute`). To write a literal
+     * `?` in SQL, use `\?`; `??` is the placeholder for an identifier.
+     */
     getPlaceholder(index: number): string {
-        // Todo: Retornar placeholder baseado no driver
-        throw new Error("Method not implemented.");
+        return getSqlitePlaceholder(index);
     }
 }

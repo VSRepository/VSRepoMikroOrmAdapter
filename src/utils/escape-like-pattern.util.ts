@@ -1,13 +1,15 @@
 /**
- * Escapa os curingas do `LIKE` (`%`, `_`) e o próprio caractere de escape (`\`) de `value`, para que sejam
- * comparados literalmente. Útil para montar um padrão de `like` com um valor vindo do usuário.
+ * Escapes the `LIKE` wildcards (`%`, `_`) and the escape character itself (`\`) in `value` so they are
+ * matched literally. Useful for building a `like` pattern from a user-provided value.
  *
- * O escape usa `\`, que só é o caractere de escape padrão do `LIKE` no PostgreSQL, MySQL e MariaDB.
+ * The escape character is `\`, which is the default `LIKE` escape character only in PostgreSQL, MySQL, and MariaDB.
  *
  * @example
  * ```typescript
  * await repository.findMany({ name: { like: `${escapeLikePattern(search)}%` } });
  * ```
+ *
+ * @publicApi
  */
 export function escapeLikePattern(value: string): string {
     return value.replace(/[\\%_]/g, "\\$&");

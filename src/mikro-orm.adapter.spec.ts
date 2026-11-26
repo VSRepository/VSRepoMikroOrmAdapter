@@ -375,3 +375,42 @@ describe("lock mode of updateManyReturning and deleteManyReturning", () => {
         ).toHaveLength(1);
     });
 });
+
+describe("provider e getPlaceholder", () => {
+    it("detecta o provider sem precisar de config (SQLite) e rejeita plataformas desconhecidas", () => {
+        expect(() => new VSRepoMikroOrmAdapter<Book>(orm.em.fork(), { entity: Book })).not.toThrow();
+
+        const em = orm.em.fork();
+        const platform = em.getPlatform();
+        const unknown = new Proxy(em, {
+            get: (target, prop) =>
+                prop === "getPlatform"
+                    ? () => Object.create(Object.getPrototypeOf(Object.getPrototypeOf(platform)))
+                    : (target as any)[prop],
+        });
+
+        expect(() => new VSRepoMikroOrmAdapter<Book>(unknown as any, { entity: Book })).toThrowError(
+            expect.objectContaining({ code: AdapterErrorCode.NOT_SUPPORTED }),
+        );
+        expect(
+            () => new VSRepoMikroOrmAdapter<Book>(unknown as any, { entity: Book, provider: "sqlite" }),
+        ).not.toThrow();
+    });
+
+    it("getPlaceholder devolve sempre `?`, independente do índice", () => {
+        const repo = bookRepo();
+
+        expect([0, 1, 5, 20].map(i => repo.getPlaceholder(i))).toEqual(["?", "?", "?", "?"]);
+    });
+
+    it("os placeholders funcionam numa query com args", async () => {
+        const repo = bookRepo();
+
+        const rows = await repo.query<{ title: string }[]>(
+            `select title from book where pages > ${repo.getPlaceholder(0)} and title like ${repo.getPlaceholder(1)} order by title`,
+            { args: [150, "%a"] },
+        );
+
+        expect(rows.map(r => r.title)).toEqual(["beta"]);
+    });
+});

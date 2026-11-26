@@ -24,3 +24,4 @@ vsrepo-*.tgz
 # .github/workflows/ci.yml
 
 *.db
+*.patch

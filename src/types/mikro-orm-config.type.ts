@@ -1,14 +1,27 @@
 import { EntityName, LockMode } from "@mikro-orm/sql";
+import { MikroOrmProvider } from "./mikro-orm-provider.type.js";
 
 /**
  * Lock modes accepted by `MikroOrmConfig.manyReturningLockMode`. `LockMode.OPTIMISTIC` is not accepted because it
  * needs a version column and can't be used to lock the rows of a query.
+ *
+ * @publicApi
  */
 export type MikroOrmLockMode = Exclude<LockMode, LockMode.OPTIMISTIC>;
 
+/**
+ * @publicApi
+ */
 export interface MikroOrmConfig<T> {
     /** The entity (class, name or schema) handled by the adapter. */
     entity: EntityName<T>;
+
+    /**
+     * The database provider. It is detected from the platform of the `EntityManager` when omitted; set it
+     * explicitly only when the platform can't be detected (e.g. a custom platform that doesn't extend one of the
+     * Mikro ORM platforms), otherwise the constructor throws `NOT_SUPPORTED`.
+     */
+    provider?: MikroOrmProvider;
 
     /**
      * Escapes the `LIKE` wildcards (`%`, `_`) and the escape character (`\`) in the value of `contains`,
