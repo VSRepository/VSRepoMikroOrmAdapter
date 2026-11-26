@@ -17,7 +17,7 @@ import {
     WithIgnoreConflicts,
     getSqlitePlaceholder,
 } from "vsrepo";
-import { MikroOrmConfig, MikroOrmLockMode } from "./types/mikro-orm-config.type.js";
+import { MikroOrmConfig, MikroOrmGlobalConfig, MikroOrmLockMode } from "./types/mikro-orm-config.type.js";
 import { MikroOrmProvider } from "./types/mikro-orm-provider.type.js";
 import { resolveProvider } from "./resolvers/resolve-provider.resolver.js";
 import { resolveIsolationLevel } from "./resolvers/isolation-level.resolver.js";
@@ -56,17 +56,26 @@ export class VSRepoMikroOrmAdapter<
 
         this.pkProp = this.entityMetadata.getPrimaryProp();
 
-        this.escapeLikeWildcards = config.escapeLikeWildcards ?? false;
-        this.manyReturningLockMode = config.manyReturningLockMode ?? LockMode.PESSIMISTIC_WRITE;
+        this.escapeLikeWildcards =
+            config.escapeLikeWildcards ?? VSRepoMikroOrmAdapter.globalConfig.escapeLikeWildcards ?? false;
+        this.manyReturningLockMode =
+            config.manyReturningLockMode ??
+            VSRepoMikroOrmAdapter.globalConfig.manyReturningLockMode ??
+            LockMode.PESSIMISTIC_WRITE;
 
-        this.provider = resolveProvider(em.getPlatform(), config.provider);
+        this.provider = resolveProvider(
+            em.getPlatform(),
+            config.provider ?? VSRepoMikroOrmAdapter.globalConfig.provider,
+        );
 
         // SQLite e MySQL/MariaDB não aceitam `OFFSET` sem `LIMIT`; os demais (PostgreSQL, SQL Server, Oracle) aceitam.
         this.supportsStandaloneOffset = this.provider !== "sqlite" && this.provider !== "mysql";
     }
 
-    static override setGlobalConfig(config: unknown): void {
-        throw new Error("Method not implemented.");
+    private static globalConfig: MikroOrmGlobalConfig = {};
+
+    static override setGlobalConfig(globalConfig: MikroOrmGlobalConfig): void {
+        this.globalConfig = globalConfig;
     }
 
     static override async execInTransaction<R>(

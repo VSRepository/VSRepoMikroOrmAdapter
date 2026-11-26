@@ -57,3 +57,14 @@ export interface MikroOrmConfig<T> {
      */
     manyReturningLockMode?: MikroOrmLockMode;
 }
+
+/**
+ * @publicApi
+ */
+export interface MikroOrmGlobalConfig {
+    provider?: MikroOrmProvider;
+
+    escapeLikeWildcards?: boolean;
+
+    manyReturningLockMode?: MikroOrmLockMode;
+}
