@@ -1,0 +1,1343 @@
+import { Collection, EntitySchema, type EventArgs, MikroORM, wrap } from "@mikro-orm/sqlite";
+import type { VSRepoRelationsOptions } from "vsrepo";
+import { VSRepoMikroOrmAdapter } from "./mikro-orm.adapter.js";
+
+class Address {
+    id!: number;
+    street!: string;
+    city!: string;
+}
+
+class User {
+    id!: number;
+    name!: string;
+    age!: number;
+    address?: Address | null;
+    posts = new Collection<Post>(this);
+}
+
+class Post {
+    id!: number;
+    title!: string;
+    content!: string;
+    published!: boolean;
+    author!: User;
+    reviewer?: User | null;
+    comments = new Collection<Comment>(this);
+}
+
+class Comment {
+    id!: number;
+    text!: string;
+    approved!: boolean;
+    post!: Post;
+}
+
+const AddressSchema = new EntitySchema<Address>({
+    class: Address,
+    properties: {
+        id: { type: "number", primary: true },
+        street: { type: "string" },
+        city: { type: "string" },
+    },
+});
+
+const UserSchema = new EntitySchema<User>({
+    class: User,
+    properties: {
+        id: { type: "number", primary: true },
+        name: { type: "string" },
+        age: { type: "number" },
+        address: { kind: "m:1", entity: () => Address, nullable: true },
+        posts: { kind: "1:m", entity: () => Post, mappedBy: "author" },
+    },
+});
+
+const PostSchema = new EntitySchema<Post>({
+    class: Post,
+    properties: {
+        id: { type: "number", primary: true },
+        title: { type: "string" },
+        content: { type: "string" },
+        published: { type: "boolean" },
+        author: { kind: "m:1", entity: () => User },
+        reviewer: { kind: "m:1", entity: () => User, nullable: true },
+        comments: { kind: "1:m", entity: () => Comment, mappedBy: "post" },
+    },
+});
+
+const CommentSchema = new EntitySchema<Comment>({
+    class: Comment,
+    properties: {
+        id: { type: "number", primary: true },
+        text: { type: "string" },
+        approved: { type: "boolean" },
+        post: { kind: "m:1", entity: () => Post },
+    },
+});
+
+let orm: MikroORM;
+
+const userRepo = () => new VSRepoMikroOrmAdapter<User>(orm.em.fork(), { entity: User });
+const postRepo = () => new VSRepoMikroOrmAdapter<Post>(orm.em.fork(), { entity: Post });
+
+const byName = { name: "asc" } as const;
+
+/** Names of the entities of a collection, in the order they came. */
+const titles = (user: User) => user.posts.getItems().map(p => p.title);
+const texts = (post: Post) => post.comments.getItems().map(c => c.text);
+const sortedTitles = (user: User) => titles(user).sort();
+const sortedTexts = (post: Post) => texts(post).sort();
+const postOf = (user: User, title: string) => user.posts.getItems().find(p => p.title === title)!;
+
+/** The street of a loaded address, `null` when there is none and "NOT_LOADED" for an unloaded reference. */
+const streetOf = (user: User) => {
+    if (!user.address) return null;
+
+    return wrap(user.address).isInitialized() ? user.address.street : "NOT_LOADED";
+};
+
+/** The name of a loaded reviewer, `null` when there is none and "NOT_LOADED" for an unloaded reference. */
+const reviewerOf = (post: Post) => {
+    if (!post.reviewer) return null;
+
+    return wrap(post.reviewer).isInitialized() ? post.reviewer.name : "NOT_LOADED";
+};
+
+/** `post:reviewer/street of the reviewer`, with "-" when there is no loaded reviewer. */
+const reviewerAndStreet = (post: Post) =>
+    `${post.title}:${reviewerOf(post)}/${post.reviewer && wrap(post.reviewer).isInitialized() ? streetOf(post.reviewer) : "-"}`;
+
+/** The properties an entity actually has, as Mikro ORM would serialize it. */
+const keysOf = (entity: object) => Object.keys(wrap(entity).toObject()).sort();
+
+beforeAll(async () => {
+    orm = await MikroORM.init({
+        dbName: ":memory:",
+        entities: [AddressSchema, UserSchema, PostSchema, CommentSchema],
+        allowGlobalContext: true,
+    });
+});
+
+afterAll(async () => {
+    await orm.close();
+});
+
+beforeEach(async () => {
+    await orm.schema.refresh();
+
+    const em = orm.em.fork();
+
+    const comment = (text: string, approved: boolean) => ({ text, approved });
+
+    const ana = em.create(User, {
+        name: "Ana",
+        age: 30,
+        address: { street: "Rua A", city: "X" },
+        posts: [
+            {
+                title: "p1",
+                content: "teste",
+                published: true,
+                comments: [comment("c1", true), comment("c2", false), comment("c3", true)],
+            },
+            { title: "p2", content: "outro", published: true, comments: [comment("c4", true)] },
+            { title: "p3", content: "teste", published: false, comments: [] },
+        ],
+    });
+    const bob = em.create(User, {
+        name: "Bob",
+        age: 40,
+        address: { street: "Av B", city: "Y" },
+        posts: [
+            { title: "p4", content: "teste", published: true, comments: [] },
+            { title: "p5", content: "teste", published: true, comments: [] },
+        ],
+    });
+    const cy = em.create(User, { name: "Cy", age: 50 });
+
+    await em.flush();
+
+    // The optional to-one relation: p1 is reviewed by Bob, p2 by Cy, p4 by Ana, and p3 and p5 have no reviewer.
+    const post = (user: User, title: string) => user.posts.getItems().find(p => p.title === title)!;
+
+    post(ana, "p1").reviewer = bob;
+    post(ana, "p2").reviewer = cy;
+    post(bob, "p4").reviewer = ana;
+
+    await em.flush();
+});
+
+describe("select", () => {
+    it("should select only the given scalar fields (and the primary key)", async () => {
+        const [ana] = await userRepo().findMany(undefined, { select: { name: true }, order: byName });
+
+        expect(keysOf(ana!)).toEqual(["id", "name"]);
+    });
+
+    it("should not select the fields set to false", async () => {
+        const [ana] = await userRepo().findMany(undefined, { select: { name: true, age: false }, order: byName });
+
+        expect(keysOf(ana!)).toEqual(["id", "name"]);
+    });
+
+    it("should return the whole scalar entity for an empty select", async () => {
+        const [ana] = await userRepo().findMany(undefined, { select: {}, order: byName });
+
+        expect(keysOf(ana!)).toEqual(["address", "age", "id", "name"]);
+    });
+
+    it("should bring all the scalar fields of a to-one relation set to true", async () => {
+        const [ana, bob, cy] = await userRepo().findMany(undefined, {
+            select: { name: true, address: true },
+            order: byName,
+        });
+
+        expect(keysOf(ana!.address!)).toEqual(["city", "id", "street"]);
+        expect(ana!.address!.street).toBe("Rua A");
+        expect(bob!.address!.city).toBe("Y");
+        expect(cy!.address).toBeNull();
+    });
+
+    it("should restrict a relation with a nested select", async () => {
+        const [ana] = await userRepo().findMany(undefined, {
+            select: { name: true, posts: { title: true } },
+            order: byName,
+        });
+
+        expect(sortedTitles(ana!)).toEqual(["p1", "p2", "p3"]);
+        expect(keysOf(postOf(ana!, "p1"))).toEqual(expect.arrayContaining(["id", "title"]));
+        expect(keysOf(postOf(ana!, "p1"))).not.toContain("content");
+        expect(keysOf(postOf(ana!, "p1"))).not.toContain("published");
+    });
+
+    it("should select at any depth", async () => {
+        const [ana] = await userRepo().findMany(undefined, {
+            select: { name: true, posts: { title: true, comments: { text: true } } },
+            order: byName,
+        });
+
+        expect(sortedTexts(postOf(ana!, "p1"))).toEqual(["c1", "c2", "c3"]);
+        expect(keysOf(postOf(ana!, "p1").comments.getItems()[0]!)).not.toContain("approved");
+    });
+
+    it("should not load a relation set to false", async () => {
+        const [ana] = await userRepo().findMany(undefined, { select: { name: true, posts: false }, order: byName });
+
+        expect(ana!.posts.isInitialized()).toBe(false);
+    });
+
+    it("should work on findOne and findOneOrThrow", async () => {
+        const one = await userRepo().findOne({ name: "Bob" }, { select: { name: true } });
+        const orThrow = await userRepo().findOneOrThrow({ name: "Bob" }, { select: { name: true, address: true } });
+
+        expect(keysOf(one!)).toEqual(["id", "name"]);
+        expect(orThrow.address!.street).toBe("Av B");
+    });
+});
+
+describe("relations", () => {
+    it("should load a to-many relation", async () => {
+        const [ana, bob, cy] = await userRepo().findMany(undefined, { relations: { posts: true }, order: byName });
+
+        expect(sortedTitles(ana!)).toEqual(["p1", "p2", "p3"]);
+        expect(sortedTitles(bob!)).toEqual(["p4", "p5"]);
+        expect(titles(cy!)).toEqual([]);
+    });
+
+    it("should load a to-one relation", async () => {
+        const result = await userRepo().findMany(undefined, { relations: { address: true }, order: byName });
+
+        expect(result.map(streetOf)).toEqual(["Rua A", "Av B", null]);
+    });
+
+    it("should load nested relations", async () => {
+        const [ana] = await userRepo().findMany(undefined, {
+            relations: { posts: { comments: true } },
+            order: byName,
+        });
+
+        expect(sortedTexts(postOf(ana!, "p1"))).toEqual(["c1", "c2", "c3"]);
+        expect(sortedTexts(postOf(ana!, "p3"))).toEqual([]);
+    });
+
+    it("should not load the relations set to false", async () => {
+        const [ana] = await userRepo().findMany(undefined, { relations: { posts: false }, order: byName });
+
+        expect(ana!.posts.isInitialized()).toBe(false);
+    });
+
+    it("should leave the relations unloaded by default", async () => {
+        const [ana] = await userRepo().findMany(undefined, { order: byName });
+
+        expect(ana!.posts.isInitialized()).toBe(false);
+        expect(streetOf(ana!)).toBe("NOT_LOADED");
+    });
+
+    it("should ignore relations when select is given", async () => {
+        const [ana] = await userRepo().findMany(undefined, {
+            select: { name: true },
+            relations: { posts: true },
+            order: byName,
+        });
+
+        expect(ana!.posts.isInitialized()).toBe(false);
+    });
+
+    it("should load relations on findOne", async () => {
+        const ana = await userRepo().findOne({ name: "Ana" }, { relations: { posts: true } });
+
+        expect(sortedTitles(ana!)).toEqual(["p1", "p2", "p3"]);
+    });
+
+    it("should keep the root pagination while loading relations", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { posts: true },
+            order: byName,
+            pagination: { limit: 2 },
+        });
+
+        expect(result.map(u => u.name)).toEqual(["Ana", "Bob"]);
+        expect(sortedTitles(result[1]!)).toEqual(["p4", "p5"]);
+    });
+});
+
+describe("relationsOptions", () => {
+    it("should filter a to-many relation without touching the parents", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { posts: true },
+            relationsOptions: { posts: { where: { content: "teste" } } },
+            order: byName,
+        });
+
+        expect(result.map(u => u.name)).toEqual(["Ana", "Bob", "Cy"]);
+        expect(result.map(sortedTitles)).toEqual([["p1", "p3"], ["p4", "p5"], []]);
+    });
+
+    it("should filter with the operators of the where", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { posts: true },
+            relationsOptions: { posts: { where: { OR: [{ title: "p2" }, { published: false }] } } },
+            order: byName,
+        });
+
+        expect(result.map(sortedTitles)).toEqual([["p2", "p3"], [], []]);
+    });
+
+    it("should leave a to-one relation null when it does not match the where", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { address: true },
+            relationsOptions: { address: { where: { street: { startsWith: "Rua" } } } },
+            order: byName,
+        });
+
+        expect(result.map(streetOf)).toEqual(["Rua A", null, null]);
+    });
+
+    it("should filter without case, on a to-many relation", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { posts: true },
+            relationsOptions: { posts: { where: { content: { contains: "OUTRO", ignoreCase: true } } } },
+            order: byName,
+        });
+
+        expect(result.map(sortedTitles)).toEqual([["p2"], [], []]);
+    });
+
+    it("should filter without case, on a to-one relation", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { address: true },
+            relationsOptions: { address: { where: { street: { contains: "RUA", ignoreCase: true } } } },
+            order: byName,
+        });
+
+        expect(result.map(streetOf)).toEqual(["Rua A", null, null]);
+    });
+
+    it("should filter without case when the load strategy is joined", async () => {
+        const joinedOrm = await MikroORM.init({
+            dbName: ":memory:",
+            entities: [AddressSchema, UserSchema, PostSchema, CommentSchema],
+            allowGlobalContext: true,
+            loadStrategy: "joined",
+        });
+
+        try {
+            await joinedOrm.schema.create();
+
+            const em = joinedOrm.em.fork();
+
+            em.create(User, { name: "Ana", age: 1, address: { street: "Rua A", city: "X" } });
+            em.create(User, { name: "Bob", age: 2, address: { street: "Av B", city: "Y" } });
+            await em.flush();
+
+            const repo = new VSRepoMikroOrmAdapter<User>(joinedOrm.em.fork(), { entity: User });
+            const result = await repo.findMany(undefined, {
+                relations: { address: true },
+                relationsOptions: { address: { where: { street: { contains: "RUA", ignoreCase: true } } } },
+                order: byName,
+            });
+
+            expect(result.map(streetOf)).toEqual(["Rua A", null]);
+        } finally {
+            await joinedOrm.close();
+        }
+    });
+
+    it("should order a to-many relation", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { posts: true },
+            relationsOptions: { posts: { order: { title: "DESC" } } },
+            order: byName,
+        });
+
+        expect(titles(result[0]!)).toEqual(["p3", "p2", "p1"]);
+        expect(titles(result[1]!)).toEqual(["p5", "p4"]);
+    });
+
+    it("should paginate a to-many relation per parent", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { posts: true },
+            relationsOptions: { posts: { order: { title: "asc" }, pagination: { limit: 1, offset: 1 } } },
+            order: byName,
+        });
+
+        expect(result.map(titles)).toEqual([["p2"], ["p5"], []]);
+    });
+
+    it("should paginate with only a limit", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { posts: true },
+            relationsOptions: { posts: { order: { title: "asc" }, pagination: { limit: 2 } } },
+            order: byName,
+        });
+
+        expect(result.map(titles)).toEqual([["p1", "p2"], ["p4", "p5"], []]);
+    });
+
+    it("should paginate with only an offset", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { posts: true },
+            relationsOptions: { posts: { order: { title: "asc" }, pagination: { offset: 1 } } },
+            order: byName,
+        });
+
+        expect(result.map(titles)).toEqual([["p2", "p3"], ["p5"], []]);
+    });
+
+    it("should load nothing with a per-parent limit of 0", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { posts: true },
+            relationsOptions: { posts: { pagination: { limit: 0 } } },
+            order: byName,
+        });
+
+        expect(result.map(titles)).toEqual([[], [], []]);
+    });
+
+    it("should filter before paginating", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { posts: true },
+            relationsOptions: {
+                posts: { where: { content: "teste" }, order: { title: "desc" }, pagination: { limit: 1, offset: 1 } },
+            },
+            order: byName,
+        });
+
+        expect(result.map(titles)).toEqual([["p1"], ["p4"], []]);
+    });
+
+    it("should filter a nested relation and keep the parents that have no match", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { posts: { comments: true } },
+            relationsOptions: { posts: { relationsOptions: { comments: { where: { approved: true } } } } },
+            order: byName,
+        });
+
+        const [ana, bob] = result;
+
+        expect(sortedTitles(ana!)).toEqual(["p1", "p2", "p3"]);
+        expect(sortedTexts(postOf(ana!, "p1"))).toEqual(["c1", "c3"]);
+        expect(sortedTexts(postOf(ana!, "p2"))).toEqual(["c4"]);
+        expect(sortedTexts(postOf(ana!, "p3"))).toEqual([]);
+        expect(sortedTitles(bob!)).toEqual(["p4", "p5"]);
+    });
+
+    it("should filter a relation and its nested relation together", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { posts: { comments: true } },
+            relationsOptions: {
+                posts: {
+                    where: { published: true },
+                    relationsOptions: { comments: { where: { approved: true } } },
+                },
+            },
+            order: byName,
+        });
+
+        const [ana, bob] = result;
+
+        expect(sortedTitles(ana!)).toEqual(["p1", "p2"]);
+        expect(sortedTexts(postOf(ana!, "p1"))).toEqual(["c1", "c3"]);
+        expect(sortedTitles(bob!)).toEqual(["p4", "p5"]);
+    });
+
+    it("should filter a nested relation without case", async () => {
+        const result = await userRepo().findMany(undefined, {
+            relations: { posts: { comments: true } },
+            relationsOptions: {
+                posts: { relationsOptions: { comments: { where: { text: { contains: "C1", ignoreCase: true } } } } },
+            },
+            order: byName,
+        });
+
+        const [ana] = result;
+
+        expect(sortedTexts(postOf(ana!, "p1"))).toEqual(["c1"]);
+        expect(sortedTexts(postOf(ana!, "p2"))).toEqual([]);
+        expect(sortedTitles(ana!)).toEqual(["p1", "p2", "p3"]);
+    });
+
+    it("should order only a nested relation without reordering its parents", async () => {
+        const [ana] = await userRepo().findMany(undefined, {
+            relations: { posts: { comments: true } },
+            relationsOptions: { posts: { relationsOptions: { comments: { order: { text: "desc" } } } } },
+            order: byName,
+        });
+
+        expect(titles(ana!)).toEqual(["p1", "p2", "p3"]);
+        expect(texts(postOf(ana!, "p1"))).toEqual(["c3", "c2", "c1"]);
+    });
+
+    it("should paginate a nested relation per parent", async () => {
+        const [ana] = await userRepo().findMany(undefined, {
+            relations: { posts: { comments: true } },
+            relationsOptions: {
+                posts: {
+                    relationsOptions: { comments: { order: { text: "desc" }, pagination: { limit: 1 } } },
+                },
+            },
+            order: byName,
+        });
+
+        expect(texts(postOf(ana!, "p1"))).toEqual(["c3"]);
+        expect(texts(postOf(ana!, "p2"))).toEqual(["c4"]);
+    });
+
+    it("should apply the options together with a select", async () => {
+        const [ana] = await userRepo().findMany(undefined, {
+            select: { name: true, posts: { title: true } },
+            relationsOptions: { posts: { where: { published: true }, order: { title: "desc" } } },
+            order: byName,
+        });
+
+        expect(titles(ana!)).toEqual(["p2", "p1"]);
+        expect(keysOf(postOf(ana!, "p1"))).not.toContain("content");
+    });
+
+    it("should ignore the options of a relation that is not loaded", async () => {
+        const [ana] = await userRepo().findMany(undefined, {
+            relationsOptions: { posts: { where: { published: true } } },
+            order: byName,
+        });
+        const [ana2] = await userRepo().findMany(undefined, {
+            relations: { posts: false },
+            relationsOptions: { posts: { where: { published: true } } },
+            order: byName,
+        });
+
+        expect(ana!.posts.isInitialized()).toBe(false);
+        expect(ana2!.posts.isInitialized()).toBe(false);
+    });
+
+    it("should not filter the root records", async () => {
+        const result = await userRepo().findMany(
+            { name: { in: ["Ana", "Cy"] } },
+            {
+                relations: { posts: true },
+                relationsOptions: { posts: { where: { title: "nope" } } },
+                order: byName,
+            },
+        );
+
+        expect(result.map(u => u.name)).toEqual(["Ana", "Cy"]);
+        expect(result.map(titles)).toEqual([[], []]);
+    });
+
+    describe("when the where of a relation filters a relation that is also loaded with its own where", () => {
+        const approved = { where: { approved: true } };
+
+        const load = async (postsWhere: object, extra: object = {}) =>
+            userRepo().findMany(undefined, {
+                relations: { posts: { comments: true } },
+                relationsOptions: { posts: { where: postsWhere, relationsOptions: { comments: approved }, ...extra } },
+                order: byName,
+            });
+
+        const view = (users: User[]) =>
+            users.map(u =>
+                u.posts
+                    .getItems()
+                    .map(p => `${p.title}[${sortedTexts(p).join(",")}]`)
+                    .sort(),
+            );
+
+        it("should select with _some and filter the loaded relation", async () => {
+            const result = await load({ comments: { _some: { approved: false } } });
+
+            expect(view(result)).toEqual([["p1[c1,c3]"], [], []]);
+        });
+
+        it("should select with _none and filter the loaded relation", async () => {
+            const result = await load({ comments: { _none: { text: "c2" } } });
+
+            expect(view(result)).toEqual([["p2[c4]", "p3[]"], ["p4[]", "p5[]"], []]);
+        });
+
+        it("should select with _every and filter the loaded relation", async () => {
+            const result = await load({ comments: { _every: { approved: true } } });
+
+            expect(view(result)).toEqual([["p2[c4]", "p3[]"], ["p4[]", "p5[]"], []]);
+        });
+
+        it("should select with an existence check and filter the loaded relation", async () => {
+            const result = await load({ comments: { _some: {} } });
+
+            expect(view(result)).toEqual([["p1[c1,c3]", "p2[c4]"], [], []]);
+        });
+
+        it("should combine the colliding filter with the rest of the where", async () => {
+            const result = await load({ published: true, comments: { _some: { approved: false } } });
+
+            expect(view(result)).toEqual([["p1[c1,c3]"], [], []]);
+            expect(view(await load({ published: false, comments: { _some: { approved: false } } }))).toEqual([
+                [],
+                [],
+                [],
+            ]);
+        });
+
+        it("should work inside OR", async () => {
+            const result = await load({ OR: [{ comments: { _some: { text: "c4" } } }, { title: "p3" }] });
+
+            expect(view(result)).toEqual([["p2[c4]", "p3[]"], [], []]);
+        });
+
+        it("should work inside NOT", async () => {
+            const result = await load({ NOT: { comments: { _some: { text: "c2" } } } });
+
+            expect(view(result)).toEqual([["p2[c4]", "p3[]"], ["p4[]", "p5[]"], []]);
+        });
+
+        it("should work inside AND", async () => {
+            const result = await load({ AND: [{ comments: { _some: { approved: false } } }, { published: true }] });
+
+            expect(view(result)).toEqual([["p1[c1,c3]"], [], []]);
+        });
+
+        it("should work with ignoreCase on both filters", async () => {
+            const result = await userRepo().findMany(undefined, {
+                relations: { posts: { comments: true } },
+                relationsOptions: {
+                    posts: {
+                        where: { comments: { _some: { text: { contains: "C2", ignoreCase: true } } } },
+                        relationsOptions: { comments: { where: { text: { startsWith: "C1", ignoreCase: true } } } },
+                    },
+                },
+                order: byName,
+            });
+
+            expect(view(result)).toEqual([["p1[c1]"], [], []]);
+        });
+
+        it("should keep the order and the per-parent pagination", async () => {
+            const result = await load(
+                { comments: { _none: { text: "c2" } } },
+                { order: { title: "desc" }, pagination: { limit: 1 } },
+            );
+
+            expect(result.map(titles)).toEqual([["p3"], ["p5"], []]);
+        });
+
+        it("should not change the records of the root", async () => {
+            const result = await load({ comments: { _some: { text: "zzz" } } });
+
+            expect(result.map(u => u.name)).toEqual(["Ana", "Bob", "Cy"]);
+            expect(view(result)).toEqual([[], [], []]);
+        });
+    });
+
+    it("should work from a to-one relation to its parent", async () => {
+        const result = await postRepo().findMany(
+            { title: { in: ["p1", "p4"] } },
+            {
+                relations: { author: true },
+                relationsOptions: { author: { relationsOptions: {} } },
+                order: { title: "asc" },
+            },
+        );
+
+        expect(result.map(p => p.author.name)).toEqual(["Ana", "Bob"]);
+    });
+});
+
+describe("select and relations on the write methods", () => {
+    it("should narrow the result of create with select", async () => {
+        const created = await userRepo().create({ name: "Dan", age: 20 }, { select: { name: true } });
+
+        expect(keysOf(created)).toEqual(["id", "name"]);
+    });
+
+    it("should load relations on create", async () => {
+        const created = await userRepo().create({ name: "Dan", age: 20 }, { relations: { posts: true } });
+
+        expect(created.posts.isInitialized()).toBe(true);
+        expect(titles(created)).toEqual([]);
+    });
+
+    it("should return the entity untouched without select and relations", async () => {
+        const created = await userRepo().create({ name: "Dan", age: 20 });
+
+        expect(created.age).toBe(20);
+    });
+
+    it("should narrow and load relations on update", async () => {
+        const narrow = await userRepo().update({ name: "Ana" }, { age: 31 }, { select: { age: true } });
+        const loaded = await userRepo().update({ name: "Ana" }, { age: 32 }, { relations: { posts: true } });
+
+        expect(keysOf(narrow)).toEqual(["age", "id"]);
+        expect(narrow.age).toBe(31);
+        expect(loaded.age).toBe(32);
+        expect(sortedTitles(loaded)).toEqual(["p1", "p2", "p3"]);
+    });
+
+    it("should apply relationsOptions on update", async () => {
+        const updated = await userRepo().update(
+            { name: "Ana" },
+            { age: 33 },
+            { relations: { posts: true }, relationsOptions: { posts: { where: { published: false } } } },
+        );
+
+        expect(titles(updated)).toEqual(["p3"]);
+    });
+
+    it("should narrow and load relations on save", async () => {
+        const ana = await userRepo().findOneOrThrow({ name: "Ana" });
+
+        const saved = await userRepo().save({ id: ana.id, age: 40 }, { select: { age: true, address: true } });
+
+        expect(keysOf(saved)).toEqual(["address", "age", "id"]);
+        expect(saved.address!.street).toBe("Rua A");
+
+        const created = await userRepo().save({ name: "Eve", age: 1 }, { select: { name: true } });
+
+        expect(keysOf(created)).toEqual(["id", "name"]);
+    });
+
+    it("should narrow every record of saveMany", async () => {
+        const saved = await userRepo().saveMany(
+            [
+                { name: "G", age: 1 },
+                { name: "H", age: 2 },
+            ],
+            { select: { name: true } },
+        );
+
+        expect(saved.map(keysOf)).toEqual([
+            ["id", "name"],
+            ["id", "name"],
+        ]);
+    });
+
+    it("should narrow and load relations on upsert", async () => {
+        const updated = await userRepo().upsert(
+            { name: "Bob" },
+            { name: "Bob", age: 1 },
+            { age: 41 },
+            { select: { age: true, posts: { title: true } } },
+        );
+        const created = await userRepo().upsert(
+            { name: "Zed" },
+            { name: "Zed", age: 9 },
+            { age: 10 },
+            { relations: { address: true } },
+        );
+
+        expect(keysOf(updated)).toEqual(["age", "id", "posts"]);
+        expect(updated.age).toBe(41);
+        expect(sortedTitles(updated)).toEqual(["p4", "p5"]);
+        expect(created.age).toBe(9);
+        expect(created.address).toBeNull();
+    });
+
+    it("should narrow and load relations on the atomic updates", async () => {
+        const incremented = await userRepo().incrementOne("age", 1, { name: "Bob" }, { select: { age: true } });
+        const decremented = await userRepo().decrementOne("age", 1, { name: "Bob" }, { relations: { address: true } });
+
+        expect(keysOf(incremented)).toEqual(["age", "id"]);
+        expect(incremented.age).toBe(41);
+        expect(decremented.age).toBe(40);
+        expect(streetOf(decremented)).toBe("Av B");
+    });
+
+    it("should narrow and load relations on delete", async () => {
+        const deleted = await userRepo().delete({ name: "Cy" }, { select: { name: true } });
+
+        expect(keysOf(deleted)).toEqual(["id", "name"]);
+        expect(await userRepo().count({ name: "Cy" })).toBe(0);
+    });
+
+    it("should load relations on delete", async () => {
+        const post = await postRepo().delete({ title: "p3" }, { relations: { author: true } });
+
+        expect(post.author.name).toBe("Ana");
+        expect(await postRepo().count({ title: "p3" })).toBe(0);
+    });
+
+    it("should narrow the records of createManyReturning", async () => {
+        const created = await userRepo().createManyReturning(
+            [
+                { name: "G", age: 1 },
+                { name: "H", age: 2 },
+            ],
+            { select: { name: true } },
+        );
+
+        expect(created.map(keysOf)).toEqual([
+            ["id", "name"],
+            ["id", "name"],
+        ]);
+    });
+
+    it("should narrow and load relations on updateManyReturning", async () => {
+        const narrow = await userRepo().updateManyReturning(
+            { age: { gte: 40 } },
+            { age: 0 },
+            { select: { name: true, age: true } },
+        );
+        const loaded = await userRepo().updateManyReturning(
+            { name: "Bob" },
+            { age: 1 },
+            { relations: { posts: true } },
+        );
+
+        expect(narrow.map(keysOf)).toEqual([
+            ["age", "id", "name"],
+            ["age", "id", "name"],
+        ]);
+        expect(narrow.map(u => u.age)).toEqual([0, 0]);
+        expect(loaded.map(sortedTitles)).toEqual([["p4", "p5"]]);
+    });
+
+    it("should narrow and load relations on deleteManyReturning", async () => {
+        const deleted = await userRepo().deleteManyReturning({ name: "Cy" }, { select: { name: true } });
+
+        expect(deleted.map(keysOf)).toEqual([["id", "name"]]);
+
+        const posts = await postRepo().deleteManyReturning(
+            { title: { in: ["p4", "p5"] } },
+            { relations: { author: true } },
+        );
+
+        expect(posts.map(p => p.author.name)).toEqual(["Bob", "Bob"]);
+    });
+});
+
+describe("identity map of the written entities", () => {
+    const userInIdentityMap = (em: ReturnType<typeof orm.em.fork>, user: User) =>
+        em.getUnitOfWork().getById(User, [user.id]);
+
+    it("should return entities that belong to the identity map of the given entity manager", async () => {
+        const em = orm.em.fork();
+        const repo = new VSRepoMikroOrmAdapter<User>(em, { entity: User });
+        const select = { select: { age: true } } as const;
+
+        const results = [
+            await repo.create({ name: "Dan", age: 1 }, select),
+            await repo.update({ name: "Ana" }, { age: 31 }, select),
+            await repo.save({ name: "Eve", age: 2 }, select),
+            await repo.upsert({ name: "Bob" }, { name: "Bob", age: 1 }, { age: 41 }, select),
+            await repo.incrementOne("age", 1, { name: "Cy" }, select),
+            ...(await repo.createManyReturning([{ name: "G", age: 3 }], select)),
+            ...(await repo.updateManyReturning({ name: "Dan" }, { age: 5 }, select)),
+        ];
+
+        for (const result of results) {
+            expect(userInIdentityMap(em, result)).toBe(result);
+        }
+    });
+
+    it("should return the same instance the user already had, updated", async () => {
+        const em = orm.em.fork();
+        const repo = new VSRepoMikroOrmAdapter<User>(em, { entity: User });
+        const before = await em.findOneOrFail(User, { name: "Ana" });
+
+        const updated = await repo.update({ name: "Ana" }, { age: 77 }, { select: { age: true } });
+        const incremented = await repo.incrementOne("age", 1, { name: "Ana" }, { relations: { posts: true } });
+
+        expect(updated).toBe(before);
+        expect(incremented).toBe(before);
+        expect(before.age).toBe(78);
+        expect(sortedTitles(before)).toEqual(["p1", "p2", "p3"]);
+    });
+
+    it("should return the same instance for a user that had it on findMany and updateManyReturning", async () => {
+        const em = orm.em.fork();
+        const repo = new VSRepoMikroOrmAdapter<User>(em, { entity: User });
+        const [ana] = await repo.findMany({ name: "Ana" }, { select: { name: true } });
+
+        const [updated] = await repo.updateManyReturning({ name: "Ana" }, { age: 5 }, { select: { age: true } });
+
+        expect(updated).toBe(ana);
+        expect(ana!.age).toBe(5);
+    });
+
+    it("should keep a narrowed result narrow when the user had nothing loaded", async () => {
+        const em = orm.em.fork();
+        const repo = new VSRepoMikroOrmAdapter<User>(em, { entity: User });
+
+        const updated = await repo.update({ name: "Ana" }, { age: 31, name: "Ana" }, { select: { age: true } });
+
+        expect(keysOf(updated)).toEqual(["age", "id"]);
+    });
+});
+
+describe("hooks and the version column with select", () => {
+    class Account {
+        id!: number;
+        name!: string;
+        score!: number;
+        slug!: string;
+        version!: number;
+    }
+
+    const AccountSchema = new EntitySchema<Account>({
+        class: Account,
+        properties: {
+            id: { type: "number", primary: true },
+            name: { type: "string" },
+            score: { type: "number" },
+            slug: { type: "string" },
+            version: { type: "number", version: true },
+        },
+        hooks: {
+            beforeUpdate: [
+                ({ entity }: EventArgs<Account>) => {
+                    hookNames.push(entity.name);
+
+                    // Needs the name to be loaded, so it only works when the whole entity was loaded.
+                    if (entity.name) entity.slug = entity.name.toLowerCase();
+                },
+            ],
+        },
+    });
+
+    let accountOrm: MikroORM;
+    let queries: string[];
+    let hookNames: (string | undefined)[];
+
+    beforeEach(async () => {
+        queries = [];
+        hookNames = [];
+
+        accountOrm = await MikroORM.init({
+            dbName: ":memory:",
+            entities: [AccountSchema],
+            allowGlobalContext: true,
+            debug: ["query"],
+            logger: message => queries.push(message),
+        });
+
+        await accountOrm.schema.create();
+
+        const em = accountOrm.em.fork();
+
+        em.create(Account, { name: "Ana", score: 1, slug: "stale", version: 1 });
+        await em.flush();
+
+        queries.length = 0;
+        hookNames.length = 0;
+    });
+
+    afterEach(async () => {
+        await accountOrm.close();
+    });
+
+    const accountRepo = () => new VSRepoMikroOrmAdapter<Account>(accountOrm.em.fork(), { entity: Account });
+
+    it("should run the hooks with the whole entity when a select is given", async () => {
+        await accountRepo().update({ name: "Ana" }, { score: 5 }, { select: { score: true } });
+
+        const stored = await accountOrm.em.fork().findOneOrFail(Account, { name: "Ana" });
+
+        expect(stored.score).toBe(5);
+        expect(stored.slug).toBe("ana");
+    });
+
+    it("should keep the version check in the UPDATE when a select is given", async () => {
+        await accountRepo().update({ name: "Ana" }, { score: 5 }, { select: { score: true } });
+
+        const update = queries.find(query => query.includes("update `account`"));
+
+        expect(update).toMatch(/where `id` = \? and `version` = \?/);
+    });
+
+    it("should keep the version check on the atomic updates", async () => {
+        await accountRepo().incrementOne("score", 1, { name: "Ana" }, { select: { score: true, version: true } });
+
+        const update = queries.find(query => query.includes("update `account`"));
+
+        expect(update).toMatch(/and `version` = \?/);
+    });
+
+    it("should return the new version", async () => {
+        const result = await accountRepo().update({ name: "Ana" }, { score: 5 }, { select: { version: true } });
+
+        expect(result.version).toBe(2);
+    });
+
+    describe("when the user has unflushed changes on the entity", () => {
+        const loadAndEdit = async () => {
+            const em = accountOrm.em.fork();
+            const repo = new VSRepoMikroOrmAdapter<Account>(em, { entity: Account });
+            const mine = await em.findOneOrFail(Account, { name: "Ana" });
+
+            mine.name = "Edited";
+
+            return { em, repo, mine };
+        };
+
+        it("should persist them and not fail the optimistic lock, with a select", async () => {
+            const { em, repo, mine } = await loadAndEdit();
+
+            const result = await repo.update({ id: mine.id }, { score: 9 }, { select: { score: true } });
+
+            expect(result).toBe(mine);
+
+            const stored = await accountOrm.em.fork().findOneOrFail(Account, mine.id);
+
+            expect(stored.name).toBe("Edited");
+            expect(stored.score).toBe(9);
+            expect(stored.slug).toBe("edited");
+            await expect(em.flush()).resolves.not.toThrow();
+        });
+
+        it("should persist them without a select", async () => {
+            const { repo, mine } = await loadAndEdit();
+
+            await repo.update({ id: mine.id }, { score: 9 });
+
+            const stored = await accountOrm.em.fork().findOneOrFail(Account, mine.id);
+
+            expect(stored.name).toBe("Edited");
+            expect(stored.score).toBe(9);
+        });
+
+        it("should write starting from the changed values, so the hooks never see the stale ones", async () => {
+            const { repo, mine } = await loadAndEdit();
+
+            await repo.update({ id: mine.id }, { score: 9 }, { select: { score: true } });
+
+            expect(hookNames).not.toContain("Ana");
+            expect(hookNames).toContain("Edited");
+            expect((await accountOrm.em.fork().findOneOrFail(Account, mine.id)).slug).toBe("edited");
+        });
+
+        it("should keep the entity of the user in sync with the new version", async () => {
+            const em = accountOrm.em.fork();
+            const repo = new VSRepoMikroOrmAdapter<Account>(em, { entity: Account });
+            const mine = await em.findOneOrFail(Account, { name: "Ana" });
+
+            await repo.update({ id: mine.id }, { score: 5 }, { select: { score: true } });
+            await repo.incrementOne("score", 1, { id: mine.id }, { select: { score: true } });
+
+            expect(mine.version).toBe(3);
+
+            mine.name = "Later";
+
+            await expect(em.flush()).resolves.not.toThrow();
+        });
+
+        it("should persist them on updateManyReturning, whatever is selected", async () => {
+            for (const select of [undefined, { score: true }, { name: true, score: true }] as const) {
+                const { em, repo, mine } = await loadAndEdit();
+
+                await repo.updateManyReturning({ id: mine.id }, { score: 7 }, select && { select });
+
+                expect(mine.name).toBe("Edited");
+                expect((await accountOrm.em.fork().findOneOrFail(Account, mine.id)).name).toBe("Edited");
+                await expect(em.flush()).resolves.not.toThrow();
+
+                await accountOrm.em.fork().nativeUpdate(Account, { id: mine.id }, { name: "Ana" });
+            }
+        });
+    });
+});
+
+describe("optional to-one relations", () => {
+    const byTitle = { title: "asc" } as const;
+
+    const reviewers = async (options: Parameters<ReturnType<typeof postRepo>["findMany"]>[1], where?: object) =>
+        (await postRepo().findMany(where, { order: byTitle, ...options })).map(p => `${p.title}:${reviewerOf(p)}`);
+
+    const withAddress = async (options: Parameters<ReturnType<typeof postRepo>["findMany"]>[1]) =>
+        (await postRepo().findMany(undefined, { order: byTitle, ...options })).map(reviewerAndStreet);
+
+    describe("where", () => {
+        it("should leave the relation null when the related record does not match", async () => {
+            const result = await reviewers({
+                relations: { reviewer: true },
+                relationsOptions: { reviewer: { where: { name: "Bob" } } },
+            });
+
+            expect(result).toEqual(["p1:Bob", "p2:null", "p3:null", "p4:null", "p5:null"]);
+        });
+
+        it("should filter with the operators of the where", async () => {
+            const result = await reviewers({
+                relations: { reviewer: true },
+                relationsOptions: { reviewer: { where: { name: { in: ["Bob", "Cy"] } } } },
+            });
+
+            expect(result).toEqual(["p1:Bob", "p2:Cy", "p3:null", "p4:null", "p5:null"]);
+        });
+
+        it("should filter without case", async () => {
+            const result = await reviewers({
+                relations: { reviewer: true },
+                relationsOptions: { reviewer: { where: { name: { contains: "BO", ignoreCase: true } } } },
+            });
+
+            expect(result).toEqual(["p1:Bob", "p2:null", "p3:null", "p4:null", "p5:null"]);
+        });
+
+        it("should not filter the records that have the relation", async () => {
+            const result = await postRepo().findMany(undefined, {
+                relations: { reviewer: true },
+                relationsOptions: { reviewer: { where: { name: "nobody" } } },
+                order: byTitle,
+            });
+
+            expect(result.map(p => p.title)).toEqual(["p1", "p2", "p3", "p4", "p5"]);
+        });
+
+        it("should work with a select", async () => {
+            const result = await postRepo().findMany(undefined, {
+                select: { title: true, reviewer: { name: true } },
+                relationsOptions: { reviewer: { where: { age: { gt: 35 } } } },
+                order: byTitle,
+            });
+
+            expect(result.map(p => `${p.title}:${reviewerOf(p)}`)).toEqual([
+                "p1:Bob",
+                "p2:Cy",
+                "p3:null",
+                "p4:null",
+                "p5:null",
+            ]);
+            expect(keysOf(result[0]!.reviewer!)).not.toContain("age");
+        });
+
+        it("should filter a to-one relation that is nested in another one", async () => {
+            const result = await withAddress({
+                relations: { reviewer: { address: true } },
+                relationsOptions: {
+                    reviewer: { relationsOptions: { address: { where: { street: { startsWith: "Rua" } } } } },
+                },
+            });
+
+            // The reviewers stay, only their address is filtered.
+            expect(result).toEqual(["p1:Bob/null", "p2:Cy/null", "p3:null/-", "p4:Ana/Rua A", "p5:null/-"]);
+        });
+
+        it("should filter a relation and the to-one relation nested in it", async () => {
+            const result = await withAddress({
+                relations: { reviewer: { address: true } },
+                relationsOptions: {
+                    reviewer: {
+                        where: { age: { gt: 35 } },
+                        relationsOptions: { address: { where: { street: { startsWith: "Av" } } } },
+                    },
+                },
+            });
+
+            expect(result).toEqual(["p1:Bob/Av B", "p2:Cy/null", "p3:null/-", "p4:null/-", "p5:null/-"]);
+        });
+    });
+
+    describe("where of the root", () => {
+        const titlesOf = async (where: object) =>
+            (await postRepo().findMany(where, { order: byTitle })).map(p => p.title);
+
+        it("should check whether the relation exists", async () => {
+            expect(await titlesOf({ reviewer: { _with: {} } })).toEqual(["p1", "p2", "p4"]);
+            expect(await titlesOf({ reviewer: { _without: {} } })).toEqual(["p3", "p5"]);
+        });
+
+        it("should filter by the related record, keeping the records without relation on _without", async () => {
+            expect(await titlesOf({ reviewer: { _with: { name: "Bob" } } })).toEqual(["p1"]);
+            expect(await titlesOf({ reviewer: { _without: { name: "Bob" } } })).toEqual(["p2", "p3", "p4", "p5"]);
+        });
+
+        it("should combine with the relationsOptions of the same relation", async () => {
+            const result = await postRepo().findMany(
+                { reviewer: { _with: { age: { gte: 40 } } } },
+                {
+                    relations: { reviewer: true },
+                    relationsOptions: { reviewer: { where: { name: "Cy" } } },
+                    order: byTitle,
+                },
+            );
+
+            expect(result.map(p => `${p.title}:${reviewerOf(p)}`)).toEqual(["p1:null", "p2:Cy"]);
+        });
+    });
+
+    describe("when the where of a relation filters an optional to-one relation that is also loaded with its own where", () => {
+        const view = (users: User[]) =>
+            users.map(u =>
+                u.posts
+                    .getItems()
+                    .map(p => `${p.title}:${reviewerOf(p)}`)
+                    .sort(),
+            );
+
+        type PostsOptions = NonNullable<VSRepoRelationsOptions<User>["posts"]>;
+
+        // The root is limited to one user so that the reviewers (who are users too) are not also loaded as roots.
+        const postsOf = async (root: string, posts: PostsOptions) =>
+            view(
+                await userRepo().findMany(
+                    { name: root },
+                    { relations: { posts: { reviewer: true } }, relationsOptions: { posts }, order: byName },
+                ),
+            )[0];
+
+        const olderThan35 = { reviewer: { where: { age: { gt: 35 } } } };
+
+        it("should select with _with and filter the loaded relation", async () => {
+            const posts: PostsOptions = { where: { reviewer: { _with: {} } }, relationsOptions: olderThan35 };
+
+            expect(await postsOf("Ana", posts)).toEqual(["p1:Bob", "p2:Cy"]);
+            // p4 is selected because it has a reviewer (Ana), who is then left out of the load by the age.
+            expect(await postsOf("Bob", posts)).toEqual(["p4:null"]);
+        });
+
+        it("should select with a filter on the related record", async () => {
+            const posts: PostsOptions = {
+                where: { reviewer: { _with: { name: { in: ["Bob", "Ana"] } } } },
+                relationsOptions: olderThan35,
+            };
+
+            expect(await postsOf("Ana", posts)).toEqual(["p1:Bob"]);
+            expect(await postsOf("Bob", posts)).toEqual(["p4:null"]);
+        });
+
+        it("should select with _without, keeping the records without relation", async () => {
+            const posts: PostsOptions = {
+                where: { reviewer: { _without: { name: "Bob" } } },
+                relationsOptions: olderThan35,
+            };
+
+            expect(await postsOf("Ana", posts)).toEqual(["p2:Cy", "p3:null"]);
+            expect(await postsOf("Bob", posts)).toEqual(["p4:null", "p5:null"]);
+        });
+
+        it("should keep the reference when the related record is also loaded as a root record (limitation)", async () => {
+            const result = await userRepo().findMany(undefined, {
+                relations: { posts: { reviewer: true } },
+                relationsOptions: {
+                    posts: { where: { reviewer: { _with: {} } }, relationsOptions: olderThan35 },
+                },
+                order: byName,
+            });
+
+            // Ana is a root record, so she is already loaded and Mikro ORM keeps her as the reviewer of p4.
+            expect(view(result)).toEqual([["p1:Bob", "p2:Cy"], ["p4:Ana"], []]);
+        });
+
+        it("should select with _without on an empty filter", async () => {
+            const result = await userRepo().findMany(undefined, {
+                relations: { posts: { reviewer: true } },
+                relationsOptions: {
+                    posts: {
+                        where: { reviewer: { _without: {} } },
+                        relationsOptions: { reviewer: { where: { age: { gt: 35 } } } },
+                    },
+                },
+                order: byName,
+            });
+
+            expect(view(result)).toEqual([["p3:null"], ["p5:null"], []]);
+        });
+
+        it("should work inside OR and NOT", async () => {
+            const relationsOptions = { reviewer: { where: { age: { gt: 35 } } } };
+
+            const or = await userRepo().findMany(undefined, {
+                relations: { posts: { reviewer: true } },
+                relationsOptions: {
+                    posts: {
+                        where: { OR: [{ reviewer: { _with: { name: "Cy" } } }, { title: "p5" }] },
+                        relationsOptions,
+                    },
+                },
+                order: byName,
+            });
+            const not = await userRepo().findMany(undefined, {
+                relations: { posts: { reviewer: true } },
+                relationsOptions: {
+                    posts: { where: { NOT: { reviewer: { _with: {} } } }, relationsOptions },
+                },
+                order: byName,
+            });
+
+            expect(view(or)).toEqual([["p2:Cy"], ["p5:null"], []]);
+            expect(view(not)).toEqual([["p3:null"], ["p5:null"], []]);
+        });
+
+        it("should work from a relation to the to-one relation nested in it", async () => {
+            const result = await withAddress({
+                relations: { reviewer: { address: true } },
+                relationsOptions: {
+                    reviewer: {
+                        where: { address: { _with: {} } },
+                        relationsOptions: { address: { where: { street: { startsWith: "Rua" } } } },
+                    },
+                },
+            });
+
+            // Bob has an address, so he stays as reviewer of p1, but his address does not match the load filter.
+            expect(result).toEqual(["p1:Bob/null", "p2:null/-", "p3:null/-", "p4:Ana/Rua A", "p5:null/-"]);
+        });
+
+        it("should work from a relation to the nested to-one relation without case", async () => {
+            const result = await withAddress({
+                relations: { reviewer: { address: true } },
+                relationsOptions: {
+                    reviewer: {
+                        where: { address: { _with: { street: { contains: "RUA", ignoreCase: true } } } },
+                        relationsOptions: { address: { where: { city: { startsWith: "x", ignoreCase: true } } } },
+                    },
+                },
+            });
+
+            expect(result).toEqual(["p1:null/-", "p2:null/-", "p3:null/-", "p4:Ana/Rua A", "p5:null/-"]);
+        });
+
+        it("should select with _without on the nested relation", async () => {
+            const result = await withAddress({
+                relations: { reviewer: { address: true } },
+                relationsOptions: {
+                    reviewer: {
+                        where: { address: { _without: {} } },
+                        relationsOptions: { address: { where: { street: "Rua A" } } },
+                    },
+                },
+            });
+
+            // Only Cy has no address, so only p2 keeps its reviewer.
+            expect(result).toEqual(["p1:null/-", "p2:Cy/null", "p3:null/-", "p4:null/-", "p5:null/-"]);
+        });
+    });
+});

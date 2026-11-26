@@ -21,6 +21,7 @@ import { resolveIsolationLevel } from "./resolvers/isolation-level.resolver.js";
 import { parseMikroOrmWhere } from "./parsers/where.parser.js";
 import { parseMikroOrmOrderBy } from "./parsers/order-by.parser.js";
 import { parseMikroOrmPagination } from "./parsers/pagination.parser.js";
+import { MikroOrmReadOptions, ReadInput, resolveMikroOrmReadOptions } from "./resolvers/read-options.resolver.js";
 import {
     BaseMySqlPlatform,
     EntityMetadata,
@@ -115,6 +116,24 @@ export class VSRepoMikroOrmAdapter<
     }
 
     /**
+     * Converte o `select`, o `relations` e o `relationsOptions` nas opções de leitura do Mikro ORM (`fields`,
+     * `populate`, `populateFilter`, ...). Devolve `undefined` quando não há nada a carregar.
+     */
+    private resolveRead(options: ReadInput<Entity> | undefined): MikroOrmReadOptions | undefined {
+        return resolveMikroOrmReadOptions(options, this.entityMetadata, {
+            escapeLikeWildcards: this.escapeLikeWildcards,
+        });
+    }
+
+    private pkOf(entity: Entity): unknown {
+        return (entity as Record<string, unknown>)[this.pkName];
+    }
+
+    private notFound(): VSRepoAdapterError {
+        return new VSRepoAdapterError(`${this.entityMetadata.className} not found`, AdapterErrorCode.NOT_FOUND, null);
+    }
+
+    /**
      * Busca o primeiro registro que bate com o `where` fornecido pelo usuário, usando `find` com `limit: 1`.
      *
      * Diferente do `findOne` do Mikro ORM, aceita `where` vazio (ou `undefined`) e respeita `order` e `offset`,
@@ -124,15 +143,68 @@ export class VSRepoMikroOrmAdapter<
     private async findFirst(
         em: Em,
         where: VSRepoWhere<Entity> | undefined,
-        options?: { order?: Ordering<Entity>; offset?: number; fields?: string[] },
+        options?: { order?: Ordering<Entity>; offset?: number; read?: MikroOrmReadOptions },
     ): Promise<Entity | null> {
         const [entity] = await em.find(this.entity, this.parseWhere(where), {
             orderBy: parseMikroOrmOrderBy(options?.order) as any,
             ...this.parsePagination({ limit: 1, offset: options?.offset }),
-            ...(options?.fields && { fields: options.fields }),
+            ...(options?.read as any),
         });
 
         return (entity as Entity | undefined) ?? null;
+    }
+
+    /**
+     * Busca de novo os registros de `pks`, dentro da mesma transação, com o que `read` pede.
+     *
+     * Roda no próprio `tx` (e não num fork), com `refresh`: assim as entidades devolvidas ficam no identity map
+     * do EM do usuário (o fim do `transactional` as funde nele), e a instância que o usuário já tinha é a mesma
+     * devolvida e já vem atualizada.
+     */
+    private async readByPks(tx: Em, pks: unknown[], read: MikroOrmReadOptions): Promise<Entity[]> {
+        // A coluna de versão sempre é relida: se o registro foi escrito por outro EM (o fork do `writeThenRead`), a
+        // instância gerenciada ficaria com a versão antiga e o próximo `flush` falharia com `OptimisticLockError`.
+        const version = this.entityMetadata.versionProperty;
+        const fields =
+            read.fields && version && !read.fields.includes(version) ? [...read.fields, version] : read.fields;
+
+        return (await tx.find(this.entity, pks as any, { ...(read as any), fields, refresh: true })) as Entity[];
+    }
+
+    private async readOneByPk(tx: Em, pk: unknown, read: MikroOrmReadOptions): Promise<Entity> {
+        const [entity] = await this.readByPks(tx, [pk], read);
+
+        if (!entity) throw this.notFound();
+
+        return entity;
+    }
+
+    /**
+     * Roda `write` e devolve a entidade escrita como o `select`/`relations` pedem.
+     *
+     * Sem `select` nem `relations`, `write` roda no próprio `tx` e a entidade que ele devolve é a resposta.
+     *
+     * Com eles, `write` roda num fork descartável (mesma transação, identity map limpo), e a entidade é lida de
+     * novo no `tx`. O fork faz o `write` carregar a entidade inteira, então os hooks (`beforeUpdate`, etc.) e a
+     * checagem da coluna de versão funcionam como sem o `select`; já a leitura no `tx` deixa o resultado estreitado
+     * pelo `select` e no identity map do usuário.
+     */
+    private async writeThenRead(
+        tx: Em,
+        options: ReadInput<Entity> | undefined,
+        write: (em: Em) => Promise<Entity>,
+    ): Promise<Entity> {
+        const read = this.resolveRead(options);
+
+        if (!read) return await write(tx);
+
+        // O fork lê o banco e não enxerga o que o `tx` tem pendente (instâncias que o usuário alterou e ainda não
+        // persistiu). Persistir antes faz o fork partir do mesmo estado e evita o conflito de versão no `flush` final.
+        await tx.flush();
+
+        const written = await write(tx.fork({ keepTransactionContext: true }));
+
+        return await this.readOneByPk(tx, this.pkOf(written), read);
     }
 
     async runInTransaction<R>(fn: (tx: Em) => Promise<R>, options?: VSRepoTransactionOptions): Promise<R> {
@@ -166,24 +238,24 @@ export class VSRepoMikroOrmAdapter<
     async findOne(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity | null> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: respeitar o relations/relationsOptions/select fornecido
-        return await this.findFirst(em, where, { order: options?.order, offset: options?.pagination?.offset });
+        return await this.findFirst(em, where, {
+            order: options?.order,
+            offset: options?.pagination?.offset,
+            read: this.resolveRead(options),
+        });
     }
 
     async findOneOrThrow(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: respeitar o relations/relationsOptions/select fornecido
         // Todo: criar mapper de erro para converter erros do Mikro ORM em VSRepoAdapterError
-        const entity = await this.findFirst(em, where, { order: options?.order, offset: options?.pagination?.offset });
+        const entity = await this.findFirst(em, where, {
+            order: options?.order,
+            offset: options?.pagination?.offset,
+            read: this.resolveRead(options),
+        });
 
-        if (!entity) {
-            throw new VSRepoAdapterError(
-                `${this.entityMetadata.className} not found`,
-                AdapterErrorCode.NOT_FOUND,
-                null,
-            );
-        }
+        if (!entity) throw this.notFound();
 
         return entity;
     }
@@ -191,10 +263,10 @@ export class VSRepoMikroOrmAdapter<
     async findMany(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity[]> {
         const em: Em = options?.db ?? this.em;
 
-        // Todo: respeitar o relations/relationsOptions/select fornecido
         return await em.find(this.entity, this.parseWhere(where), {
             orderBy: parseMikroOrmOrderBy(options?.order) as any,
             ...this.parsePagination(options?.pagination),
+            ...(this.resolveRead(options) as any),
         });
     }
 
@@ -227,33 +299,23 @@ export class VSRepoMikroOrmAdapter<
         const data = obj as any;
         const pk = data[this.pkName];
 
-        return await this.runTransactional(options?.db, async tx => {
-            const existing = pk === undefined ? null : await tx.findOne(this.entity, pk);
+        return await this.runTransactional(options?.db, async parent =>
+            this.writeThenRead(parent, options, async tx => {
+                const existing = pk === undefined ? null : await tx.findOne(this.entity, pk);
 
-            let entity;
+                let entity;
 
-            if (existing) {
-                entity = tx.assign(existing, data, { ignoreUndefined: true });
-            } else {
-                entity = tx.create(this.entity, data);
-            }
-
-            await tx.flush();
-
-            if (options?.relations || options?.select) {
-                // Todo: respeitar o relations/relationsOptions/select fornecido
-                const found = await tx.findOne(this.entity, entity[this.pkName]);
-
-                if (!found) {
-                    // Todo: lançar VSRepoAdapterError
-                    throw new Error("Entity not found");
+                if (existing) {
+                    entity = tx.assign(existing, data, { ignoreUndefined: true });
+                } else {
+                    entity = tx.create(this.entity, data);
                 }
 
-                return found;
-            }
+                await tx.flush();
 
-            return entity;
-        });
+                return entity;
+            }),
+        );
     }
 
     async saveMany(objs: DeepPartial<Entity>[], options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity[]> {
@@ -271,26 +333,16 @@ export class VSRepoMikroOrmAdapter<
     }
 
     async create(obj: DeepPartial<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
-        return await this.runTransactional(options?.db, async tx => {
-            const entity = tx.create(this.entity, obj as any);
+        return await this.runTransactional(options?.db, async parent =>
+            this.writeThenRead(parent, options, async tx => {
+                const entity = tx.create(this.entity, obj as any);
 
-            await tx.flush();
+                await tx.flush();
 
-            if (options?.relations || options?.select) {
-                // Todo: respeitar o relations/relationsOptions/select fornecido
-                const found = await tx.findOne(this.entity, entity[this.pkName]);
-
-                if (!found) {
-                    // Todo: lançar VSRepoAdapterError
-                    throw new Error("Entity not found");
-                }
-
-                return found;
-            }
-
-            // * O fim da transação já faz o flush, então a entidade já volta com id
-            return entity;
-        });
+                // * O fim da transação já faz o flush, então a entidade já volta com id
+                return entity;
+            }),
+        );
     }
 
     async createMany(
@@ -343,14 +395,15 @@ export class VSRepoMikroOrmAdapter<
 
             if (pks.length === 0) return [];
 
-            return await tx.find(this.entity, pks);
+            const read = this.resolveRead(options);
+
+            return read ? await this.readByPks(tx, pks, read) : await tx.find(this.entity, pks);
         });
     }
 
     async delete(where: VSRepoWhere<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
         return await this.runTransactional(options?.db, async tx => {
-            // Todo: respeitar o relations/relationsOptions/select fornecido
-            const entity = await this.findFirst(tx, where);
+            const entity = await this.findFirst(tx, where, { read: this.resolveRead(options) });
 
             if (!entity) {
                 // Todo: lançar VSRepoAdapterError
@@ -395,6 +448,7 @@ export class VSRepoMikroOrmAdapter<
         return await this.runTransactional(options?.db, async tx => {
             const entities = await tx.find(this.entity, this.parseWhere(where), {
                 lockMode: this.manyReturningLockMode,
+                ...(this.resolveRead(options) as any),
             });
 
             for (const entity of entities) {
@@ -412,21 +466,22 @@ export class VSRepoMikroOrmAdapter<
         obj: DeepPartial<Entity>,
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity> {
-        return await this.runTransactional(options?.db, async tx => {
-            // Todo: respeitar o relations/relationsOptions/select fornecido
-            const entity = await this.findFirst(tx, where);
+        return await this.runTransactional(options?.db, async parent =>
+            this.writeThenRead(parent, options, async tx => {
+                const entity = await this.findFirst(tx, where);
 
-            if (!entity) {
-                // Todo: lançar VSRepoAdapterError
-                throw new Error("Entity not found");
-            }
+                if (!entity) {
+                    // Todo: lançar VSRepoAdapterError
+                    throw new Error("Entity not found");
+                }
 
-            tx.assign(entity, obj as any, { ignoreUndefined: true });
+                tx.assign(entity, obj as any, { ignoreUndefined: true });
 
-            await tx.flush();
+                await tx.flush();
 
-            return entity;
-        });
+                return entity;
+            }),
+        );
     }
 
     async updateMany(
@@ -464,6 +519,10 @@ export class VSRepoMikroOrmAdapter<
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity[]> {
         return await this.runTransactional(options?.db, async tx => {
+            // O `nativeUpdate` não passa pelo identity map e a leitura final usa `refresh`, que sobrescreve os campos
+            // relidos. Persistir antes evita descartar em silêncio uma alteração que o usuário ainda não persistiu.
+            await tx.flush();
+
             const entities = await tx.find(this.entity, this.parseWhere(where), {
                 lockMode: this.manyReturningLockMode,
                 fields: [this.pkName] as any,
@@ -475,8 +534,9 @@ export class VSRepoMikroOrmAdapter<
 
             await tx.nativeUpdate(this.entity, pks, obj as any);
 
-            // Todo: Respeitar o relations/relationsOptions/select fornecido
-            return await tx.find(this.entity, pks, { refresh: true });
+            const read = this.resolveRead(options);
+
+            return read ? await this.readByPks(tx, pks, read) : await tx.find(this.entity, pks, { refresh: true });
         });
     }
 
@@ -489,7 +549,7 @@ export class VSRepoMikroOrmAdapter<
     async exists(where?: VSRepoWhere<Entity>, options?: RestrictAdapterMethodOptions<Entity>): Promise<boolean> {
         const em: Em = options?.db ?? this.em;
 
-        const result = await this.findFirst(em, where, { fields: [this.pkName] });
+        const result = await this.findFirst(em, where, { read: { fields: [this.pkName] } });
         return result !== null;
     }
 
@@ -499,29 +559,19 @@ export class VSRepoMikroOrmAdapter<
         update: DeepPartial<Entity>,
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity> {
-        return await this.runTransactional(options?.db, async tx => {
-            const existing = await this.findFirst(tx, where);
+        return await this.runTransactional(options?.db, async parent =>
+            this.writeThenRead(parent, options, async tx => {
+                const existing = await this.findFirst(tx, where);
 
-            const entity = existing
-                ? tx.assign(existing, update as any, { ignoreUndefined: true })
-                : tx.create(this.entity, create as any);
+                const entity = existing
+                    ? tx.assign(existing, update as any, { ignoreUndefined: true })
+                    : tx.create(this.entity, create as any);
 
-            await tx.flush();
+                await tx.flush();
 
-            if (options?.relations || options?.select) {
-                // Todo: respeitar o relations/relationsOptions/select fornecido
-                const found = await tx.findOne(this.entity, entity[this.pkName]);
-
-                if (!found) {
-                    // Todo: lançar VSRepoAdapterError
-                    throw new Error("Entity not found");
-                }
-
-                return found;
-            }
-
-            return entity;
-        });
+                return entity;
+            }),
+        );
     }
 
     private async atomicUpdate<K extends NumericKeys<Entity>>(
@@ -531,21 +581,22 @@ export class VSRepoMikroOrmAdapter<
         where: VSRepoWhere<Entity>,
         options: SimpleAdapterMethodOptions<Entity> | undefined,
     ): Promise<Entity> {
-        return await this.runTransactional(options?.db, async tx => {
-            // Todo: respeitar o relations/relationsOptions/select fornecido
-            const entity = await this.findFirst(tx, where);
+        return await this.runTransactional(options?.db, async parent =>
+            this.writeThenRead(parent, options, async tx => {
+                const entity = await this.findFirst(tx, where);
 
-            if (!entity) {
-                // Todo: lançar VSRepoAdapterError
-                throw new Error("Entity not found");
-            }
+                if (!entity) {
+                    // Todo: lançar VSRepoAdapterError
+                    throw new Error("Entity not found");
+                }
 
-            entity[field] = raw(`${this.getQuotedColumnName(field)} ${operation} ?`, [value]);
+                entity[field] = raw(`${this.getQuotedColumnName(field)} ${operation} ?`, [value]);
 
-            await tx.flush();
+                await tx.flush();
 
-            return entity;
-        });
+                return entity;
+            }),
+        );
     }
 
     async incrementOne<K extends NumericKeys<Entity>>(
