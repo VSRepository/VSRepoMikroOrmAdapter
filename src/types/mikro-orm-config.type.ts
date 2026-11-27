@@ -59,12 +59,59 @@ export interface MikroOrmConfig<T> {
 }
 
 /**
+ * Default options applied to every `VSRepoMikroOrmAdapter` instance created after they are set through
+ * `VSRepoMikroOrmAdapter.setGlobalConfig`. Each property acts as a fallback: a value passed in the per-adapter
+ * config always wins, and the built-in default is used only when neither is provided.
+ *
  * @publicApi
  */
 export interface MikroOrmGlobalConfig {
+    /**
+     * Default database provider for all adapters. It is only a fallback for the adapter's own `provider` option.
+     *
+     * When neither this nor the per-adapter option is set, the provider is detected from the platform of the
+     * `EntityManager`; set it here only when the platform can't be detected (e.g. a custom platform that doesn't
+     * extend one of the Mikro ORM platforms), otherwise the adapter constructor throws `NOT_SUPPORTED`.
+     *
+     * - `"postgresql"`: PostgreSQL (`@mikro-orm/postgresql`, `@mikro-orm/pglite`)
+     * - `"mysql"`: MySQL and MariaDB
+     * - `"sqlite"`: SQLite (`@mikro-orm/sqlite`, `better-sqlite`, `libsql`, `sql-js`)
+     * - `"mssql"`: SQL Server
+     * - `"oracledb"`: Oracle
+     */
     provider?: MikroOrmProvider;
 
+    /**
+     * Default for escaping the `LIKE` wildcards (`%`, `_`) and the escape character (`\`) in the values of
+     * `contains`, `startsWith` and `endsWith`, so they are compared literally (e.g. `contains: "100%"` only finds
+     * texts that have the `%` character). Used by every adapter that doesn't set its own `escapeLikeWildcards`.
+     *
+     * The value of `like` is never escaped. To escape only some values, keep this option off and use the
+     * `escapeLikePattern` helper manually.
+     *
+     * The escape uses `\`, which is the default `LIKE` escape character only in PostgreSQL, MySQL and MariaDB.
+     * Mikro ORM doesn't support the `ESCAPE` clause, so this option doesn't work as expected in SQLite and SQL Server.
+     *
+     * @default false
+     */
     escapeLikeWildcards?: boolean;
 
+    /**
+     * Default lock mode used by the first query of `updateManyReturning` and `deleteManyReturning` of every adapter
+     * that doesn't set its own `manyReturningLockMode`. That query selects the records that will be updated/deleted
+     * and must run inside a transaction, which these methods always open (or reuse).
+     *
+     * - `LockMode.PESSIMISTIC_WRITE`: locks the selected rows (`FOR UPDATE`), so other transactions can't change or
+     *   remove them until the end of the transaction.
+     * - `LockMode.PESSIMISTIC_WRITE_OR_FAIL`: like the above, but fails immediately if a row is already locked.
+     * - `LockMode.PESSIMISTIC_PARTIAL_WRITE`: like the above, but skips the rows that are already locked, so they
+     *   are not updated/deleted.
+     * - `LockMode.NONE`: doesn't lock. A row changed or removed by another transaction between the selection and
+     *   the update/delete can still be updated/deleted, or be missing from the result.
+     *
+     * Databases without row locks (e.g. SQLite) ignore the lock.
+     *
+     * @default LockMode.PESSIMISTIC_WRITE
+     */
     manyReturningLockMode?: MikroOrmLockMode;
 }
