@@ -25,3 +25,5 @@ vsrepo-*.tgz
 
 *.db
 *.patch
+
+docker-compose.yml

@@ -22,7 +22,7 @@ import { MikroOrmProvider } from "./types/mikro-orm-provider.type.js";
 import { resolveProvider } from "./resolvers/resolve-provider.resolver.js";
 import { resolveIsolationLevel } from "./resolvers/isolation-level.resolver.js";
 import { mapMikroOrmError } from "./resolvers/map-mikro-orm-error.resolver.js";
-import { parseMikroOrmWhere } from "./parsers/where.parser.js";
+import { parseMikroOrmWhere, WhereParserOptions } from "./parsers/where.parser.js";
 import { parseMikroOrmOrderBy } from "./parsers/order-by.parser.js";
 import { parseMikroOrmPagination } from "./parsers/pagination.parser.js";
 import { MikroOrmReadOptions, ReadInput, resolveMikroOrmReadOptions } from "./resolvers/read-options.resolver.js";
@@ -83,13 +83,15 @@ export class VSRepoMikroOrmAdapter<
         fn: (tx: SqlEntityManager) => Promise<R>,
         options?: VSRepoTransactionOptions,
     ): Promise<R> {
+        const signal = options?.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined;
+
         try {
             return await em.transactional(fn, {
                 isolationLevel: options?.isolationLevel && resolveIsolationLevel(options.isolationLevel),
-                signal: options?.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined,
+                signal,
             });
         } catch (error) {
-            throw mapMikroOrmError(error, "execInTransaction");
+            throw mapMikroOrmError(error, "execInTransaction", signal);
         }
     }
 
@@ -119,11 +121,11 @@ export class VSRepoMikroOrmAdapter<
      * Roda `fn` e converte qualquer erro do MikroORM (ou do driver) em `VSRepoAdapterError`. Erros que não são do
      * MikroORM (ex: lançados pelo usuário dentro de uma transação) seguem intactos, ver `mapMikroOrmError`.
      */
-    private async withErrorMapping<R>(operation: string, fn: () => Promise<R>): Promise<R> {
+    private async withErrorMapping<R>(operation: string, fn: () => Promise<R>, signal?: AbortSignal): Promise<R> {
         try {
             return await fn();
         } catch (error) {
-            throw mapMikroOrmError(error, operation);
+            throw mapMikroOrmError(error, operation, signal);
         }
     }
 
@@ -141,8 +143,44 @@ export class VSRepoMikroOrmAdapter<
     }
 
     /** Converte o `where` do usuário (`VSRepoWhere`) em um `where` do Mikro ORM. */
+    /**
+     * O query builder do Oracle no MikroORM monta as colunas de um `INSERT` em lote só com as chaves da PRIMEIRA linha:
+     * as colunas que aparecem apenas nas outras linhas são descartadas em silêncio (ex: `author_id` e `published_at`
+     * ficam nulos). Para evitar essa perda de dados, completa cada linha com as chaves que faltam, usando `DEFAULT`
+     * (o mesmo que os outros bancos já fazem), de modo que a primeira linha tenha todas as colunas. Nos demais
+     * bancos as linhas seguem como estão.
+     */
+    private normalizeInsertRows(objs: DeepPartial<Entity>[]): DeepPartial<Entity>[] {
+        if (this.provider !== "oracledb" || objs.length < 2) return objs;
+
+        const present = (obj: DeepPartial<Entity>) =>
+            Object.keys(obj as object).filter(key => (obj as Record<string, unknown>)[key] !== undefined);
+        const keys = [...new Set(objs.flatMap(present))];
+
+        if (objs.every(obj => present(obj).length === keys.length)) return objs;
+
+        return objs.map(
+            obj =>
+                Object.fromEntries(
+                    keys.map(key => {
+                        const value = (obj as Record<string, unknown>)[key];
+
+                        return [key, value === undefined ? raw("default") : value];
+                    }),
+                ) as DeepPartial<Entity>,
+        );
+    }
+
+    /** Opções do parser de `where`, usadas tanto no `where` principal quanto no de `relationsOptions`. */
+    private get whereParserOptions(): WhereParserOptions {
+        return {
+            escapeLikeWildcards: this.escapeLikeWildcards,
+            quoteIdentifier: identifier => this.em.getPlatform().quoteIdentifier(identifier),
+        };
+    }
+
     private parseWhere(where: VSRepoWhere<Entity> | undefined): any {
-        return parseMikroOrmWhere(where, this.entityMetadata, { escapeLikeWildcards: this.escapeLikeWildcards });
+        return parseMikroOrmWhere(where, this.entityMetadata, this.whereParserOptions);
     }
 
     /**
@@ -150,9 +188,7 @@ export class VSRepoMikroOrmAdapter<
      * `populate`, `populateFilter`, ...). Devolve `undefined` quando não há nada a carregar.
      */
     private resolveRead(options: ReadInput<Entity> | undefined): MikroOrmReadOptions | undefined {
-        return resolveMikroOrmReadOptions(options, this.entityMetadata, {
-            escapeLikeWildcards: this.escapeLikeWildcards,
-        });
+        return resolveMikroOrmReadOptions(options, this.entityMetadata, this.whereParserOptions);
     }
 
     private pkOf(entity: Entity): unknown {
@@ -238,12 +274,18 @@ export class VSRepoMikroOrmAdapter<
     }
 
     async runInTransaction<R>(fn: (tx: Em) => Promise<R>, options?: VSRepoTransactionOptions): Promise<R> {
-        return await this.withErrorMapping("runInTransaction", async () => {
-            return await this.em.transactional(fn, {
-                isolationLevel: options?.isolationLevel && resolveIsolationLevel(options.isolationLevel),
-                signal: options?.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined,
-            });
-        });
+        const signal = options?.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined;
+
+        return await this.withErrorMapping(
+            "runInTransaction",
+            async () => {
+                return await this.em.transactional(fn, {
+                    isolationLevel: options?.isolationLevel && resolveIsolationLevel(options.isolationLevel),
+                    signal,
+                });
+            },
+            signal,
+        );
     }
 
     getDbClient(): Em {
@@ -407,7 +449,7 @@ export class VSRepoMikroOrmAdapter<
 
             const em: Em = options?.db ?? this.em;
 
-            const qb = em.createQueryBuilder(this.entity).insert(objs);
+            const qb = em.createQueryBuilder(this.entity).insert(this.normalizeInsertRows(objs));
 
             if (options?.ignoreConflicts) {
                 qb.onConflict().ignore();
@@ -431,12 +473,13 @@ export class VSRepoMikroOrmAdapter<
             if (objs.length === 0) return [];
 
             return await this.runTransactional(options?.db, async tx => {
+                const insertRows = this.normalizeInsertRows(objs);
                 let pks: unknown[];
 
                 if (options?.ignoreConflicts) {
                     const rows = await tx
                         .createQueryBuilder(this.entity)
-                        .insert(objs)
+                        .insert(insertRows)
                         .onConflict()
                         .ignore()
                         .returning([this.pkName])
@@ -444,7 +487,7 @@ export class VSRepoMikroOrmAdapter<
 
                     pks = rows.map(row => row[this.pkName]);
                 } else {
-                    pks = await tx.insertMany(this.entity, objs);
+                    pks = await tx.insertMany(this.entity, insertRows);
                 }
 
                 if (pks.length === 0) return [];

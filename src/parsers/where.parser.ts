@@ -6,6 +6,27 @@ import { isPlainObject } from "../validators/is-plain-object.validator.js";
 export interface WhereParserOptions {
     /** Escapa `%`, `_` e `\` do valor de `contains`/`startsWith`/`endsWith`. */
     escapeLikeWildcards?: boolean;
+
+    /**
+     * Cita o alias da tabela no SQL de `ignoreCase` (`lower(<alias>."coluna")`), com as regras do banco. É preciso no
+     * Oracle: o MikroORM cria o alias entre aspas (`"b0"`), e um `b0` sem aspas viraria `B0` e não seria encontrado.
+     * Sem ele, o alias vai como está.
+     */
+    quoteIdentifier?: (identifier: string) => string;
+}
+
+/** Marcador sem nenhum caractere que algum banco precise escapar, citado no lugar do alias. */
+const ALIAS_MARKER = "__vsrepo_alias__";
+
+/**
+ * Cita o alias com `quoteIdentifier`. O MikroORM entrega no lugar do alias um placeholder (`[::alias::]`) que ele mesmo
+ * troca depois pelo alias real, e esse placeholder tem `]`, que o SQL Server escapa (`]]`) e quebra o identificador
+ * (`[b0]].[title]`). Por isso cita-se um marcador neutro e só então ele é trocado pelo placeholder.
+ */
+function quoteAlias(alias: string, quoteIdentifier: WhereParserOptions["quoteIdentifier"]): string {
+    if (!quoteIdentifier) return alias;
+
+    return quoteIdentifier(ALIAS_MARKER).replace(ALIAS_MARKER, () => alias);
 }
 
 type Condition = Record<string, unknown>;
@@ -79,7 +100,9 @@ function parseField(
         }
 
         extras.push({
-            [raw((alias: string) => `lower(${alias}.??)`, [column])]: { $like: raw("lower(?)", [pattern]) },
+            [raw((alias: string) => `lower(${quoteAlias(alias, options.quoteIdentifier)}.??)`, [column])]: {
+                $like: raw("lower(?)", [pattern]),
+            },
         });
     };
 

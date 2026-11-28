@@ -12,9 +12,18 @@
   },
   "main": "./dist/index.js",
   "devDependencies": {
-    "@mikro-orm/sqlite": "^7.2.11",
+    "@mikro-orm/libsql": "^7.2.12",
+    "@mikro-orm/mariadb": "^7.2.12",
+    "@mikro-orm/mssql": "^7.2.12",
+    "@mikro-orm/mysql": "^7.2.12",
+    "@mikro-orm/oracledb": "^7.2.12",
+    "@mikro-orm/pglite": "^7.2.12",
+    "@mikro-orm/postgresql": "^7.2.12",
+    "@mikro-orm/sql-js": "^7.2.12",
+    "@mikro-orm/sqlite": "^7.2.12",
     "@types/node": "^26.4.0",
     "@vitest/coverage-v8": "^5.0.5",
+    "dotenv": "^17.4.2",
     "oxlint": "^1.89.0",
     "oxlint-tsgolint": "^7.0.2005",
     "prettier": "^3.9.10",
@@ -23,8 +32,8 @@
     "vitest": "^5.0.5"
   },
   "peerDependencies": {
-    "@mikro-orm/sql": "^7.2.11",
-    "vsrepo": "vsrepo-3.0.0-dev.7.tgz"
+    "@mikro-orm/sql": "^7.2.12",
+    "vsrepo": "^3.0.0-dev.7"
   },
   "exports": {
     ".": {
@@ -73,7 +82,17 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:cov": "vitest run --coverage",
-    "full-validation": "bun run typecheck && bun run lint && bun run format:check && bun run test"
+    "full-validation": "bun run typecheck && bun run lint && bun run format:check && bun run test",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:integration:sqlite": "vitest run --config vitest.integration.config.ts test/sqlite",
+    "test:integration:sqljs": "vitest run --config vitest.integration.config.ts test/sqljs",
+    "test:integration:libsql": "vitest run --config vitest.integration.config.ts test/libsql",
+    "test:integration:pglite": "vitest run --config vitest.integration.config.ts test/pglite",
+    "test:integration:postgres": "vitest run --config vitest.integration.config.ts test/postgres",
+    "test:integration:mysql": "vitest run --config vitest.integration.config.ts test/mysql",
+    "test:integration:mariadb": "vitest run --config vitest.integration.config.ts test/mariadb",
+    "test:integration:mssql": "vitest run --config vitest.integration.config.ts test/mssql",
+    "test:integration:oracledb": "vitest run --config vitest.integration.config.ts test/oracledb"
   },
   "type": "module",
   "types": "./dist/index.d.ts"

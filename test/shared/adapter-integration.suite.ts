@@ -1,0 +1,931 @@
+import { EntitySchema, LockMode } from "@mikro-orm/sql";
+import type { Opt, SqlEntityManager } from "@mikro-orm/sql";
+import { AdapterErrorCode, VSRepoAdapterError } from "vsrepo";
+import type { VSRepoIsolationLevel } from "vsrepo";
+import { VSRepoMikroOrmAdapter } from "../../src/mikro-orm.adapter.js";
+import type { MikroOrmProvider } from "../../src/types/mikro-orm-provider.type.js";
+
+/**
+ * What each database/driver can (or cannot) do through Mikro ORM. Used to run the same scenarios everywhere while
+ * asserting the right outcome per provider.
+ */
+export interface ProviderCapabilities {
+    /**
+     * Whether the platform supports `INSERT ... RETURNING` (`usesReturningStatement`). Without it,
+     * `createManyReturning` with `ignoreConflicts` is rejected with `NOT_SUPPORTED`.
+     */
+    returning: boolean;
+    /** Whether `createMany({ ignoreConflicts })` (`INSERT ... ON CONFLICT DO NOTHING` / `INSERT IGNORE`) works. */
+    insertIgnore: boolean;
+    /** Whether a plain `LIKE` already ignores the case (SQLite, MySQL, MariaDB and SQL Server with the default collations). */
+    caseInsensitiveLike: boolean;
+    /**
+     * Whether `escapeLikeWildcards` works. The escape uses `\`, the default `LIKE` escape only in PostgreSQL, MySQL and
+     * MariaDB, and Mikro ORM has no `ESCAPE` clause.
+     */
+    likeEscape: boolean;
+    /**
+     * Whether a read made OUTSIDE an open transaction returns immediately without seeing its uncommitted writes. False
+     * on databases with a single connection (SQLite, SQL.js, PGlite), where it sees them, and on the ones where the
+     * read blocks on the writer's locks (SQL Server `READ COMMITTED`, CockroachDB `SERIALIZABLE`).
+     */
+    isolatedReadsDuringTransaction: boolean;
+    /** The isolation levels the database accepts in `runInTransaction`. */
+    isolationLevels: `${VSRepoIsolationLevel}`[];
+    /** Whether `LockMode.PESSIMISTIC_PARTIAL_WRITE` (`SKIP LOCKED`) and `PESSIMISTIC_WRITE_OR_FAIL` (`NOWAIT`) work. */
+    rowLockVariants: boolean;
+    /** Whether two crossed transactions are reported by the database as a deadlock (mapped to `DEADLOCK`). */
+    deadlockDetection: boolean;
+    /** Whether the `datetime` column keeps the milliseconds. */
+    dateMilliseconds: boolean;
+    /**
+     * Whether `runInTransaction({ timeoutMs })` aborts the transaction. Mikro ORM only passes the `AbortSignal` to the
+     * driver, so it depends on the driver honoring it (the Oracle one doesn't).
+     */
+    transactionTimeout: boolean;
+}
+
+/** The part of a `MikroORM` instance the suite needs, which every driver satisfies. */
+export interface IntegrationOrm {
+    em: SqlEntityManager;
+    schema: { refresh(): Promise<void> };
+    close(): Promise<void>;
+}
+
+export interface AdapterIntegrationConfig {
+    /** Name shown in the test report. */
+    name: string;
+    /** Provider the adapter is expected to detect from the platform. */
+    provider: MikroOrmProvider;
+    /** Environment variables the database needs. The suite is skipped (not failed) while any of them is missing. */
+    requiredEnv?: string[];
+    /** Connects to the database. The driver is imported lazily, so a disabled provider never opens a connection. */
+    createOrm: (entities: EntitySchema<any>[]) => Promise<IntegrationOrm>;
+    capabilities: ProviderCapabilities;
+    /** Quotes a table/column name for raw SQL (`"book"`, `` `book` ``, `[book]`). */
+    quote: (identifier: string) => string;
+}
+
+export class Author {
+    id!: number;
+    name!: string;
+    books?: Book[];
+}
+
+export class Book {
+    id!: number;
+    title!: string;
+    pages!: number;
+    published: Opt<boolean> = false;
+    publishedAt?: Date | null;
+    author?: Author | null;
+}
+
+/** Fresh schemas for each ORM instance (Mikro ORM mutates the metadata it discovers). */
+export function createIntegrationEntities(): EntitySchema<any>[] {
+    const AuthorSchema = new EntitySchema<Author>({
+        class: Author,
+        properties: {
+            id: { type: "number", primary: true },
+            name: { type: "string", length: 100, unique: true },
+            books: { kind: "1:m", entity: () => Book, mappedBy: "author" },
+        },
+    });
+
+    const BookSchema = new EntitySchema<Book>({
+        class: Book,
+        properties: {
+            id: { type: "number", primary: true },
+            title: { type: "string", length: 200 },
+            pages: { type: "number" },
+            published: { type: "boolean", default: false },
+            publishedAt: { type: "Date", nullable: true, length: 3 },
+            author: { kind: "m:1", entity: () => Author, nullable: true },
+        },
+    });
+
+    return [AuthorSchema, BookSchema];
+}
+
+const PUBLISHED_AT = new Date("2020-01-02T03:04:05.678Z");
+
+/** Plain JS sort (binary), so the expectations don't depend on the collation of the database. */
+const sorted = (values: string[]) => [...values].sort();
+
+const titlesOf = (books: Book[]) => sorted(books.map(b => b.title));
+const namesOf = (authors: Author[]) => sorted(authors.map(a => a.name));
+
+export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig): void {
+    const { capabilities, quote } = config;
+    const missingEnv = (config.requiredEnv ?? []).filter(name => !process.env[name]);
+
+    describe.skipIf(missingEnv.length > 0)(`VSRepoMikroOrmAdapter — ${config.name}`, () => {
+        let orm: IntegrationOrm;
+
+        const books = (extra: Record<string, unknown> = {}) =>
+            new VSRepoMikroOrmAdapter<Book>(orm.em.fork(), { entity: Book, ...extra });
+        const authors = (extra: Record<string, unknown> = {}) =>
+            new VSRepoMikroOrmAdapter<Author>(orm.em.fork(), { entity: Author, ...extra });
+
+        const catchError = async (promise: Promise<unknown>): Promise<any> =>
+            await promise.then(
+                () => {
+                    throw new Error("expected the promise to reject");
+                },
+                (error: unknown) => error,
+            );
+
+        const codeOf = async (promise: Promise<unknown>): Promise<AdapterErrorCode> => {
+            const error = await catchError(promise);
+
+            expect(error).toBeInstanceOf(VSRepoAdapterError);
+
+            return (error as VSRepoAdapterError).code;
+        };
+
+        beforeAll(async () => {
+            orm = await config.createOrm(createIntegrationEntities());
+            await orm.schema.refresh();
+        });
+
+        afterAll(async () => {
+            await orm?.close();
+        });
+
+        beforeEach(async () => {
+            const em = orm.em.fork();
+
+            await em.nativeDelete(Book, {});
+            await em.nativeDelete(Author, {});
+
+            // `insertMany` with the same keys in every row: Mikro ORM's Oracle query builder takes the columns of a batch
+            // from its first row only, so rows with different keys would silently lose values (see the "different
+            // columns" tests, which cover the adapter's workaround for that).
+            const [anaId, bobId] = await em.insertMany(Author, [{ name: "Ana" }, { name: "Bob" }, { name: "Cy" }]);
+
+            await em.insertMany(Book, [
+                { title: "Alpha", pages: 100, published: true, publishedAt: PUBLISHED_AT, author: anaId as any },
+                { title: "beta", pages: 300, published: true, publishedAt: null, author: anaId as any },
+                { title: "Gamma", pages: 50, published: false, publishedAt: null, author: bobId as any },
+                { title: "Orphan", pages: 10, published: false, publishedAt: null, author: null },
+                { title: "Sale 100% off", pages: 20, published: false, publishedAt: null, author: null },
+                { title: "Sale 1000 off", pages: 30, published: false, publishedAt: null, author: null },
+            ]);
+        });
+
+        describe("provider detection", () => {
+            it(`should detect the provider as ${config.provider}`, () => {
+                expect((books() as any).provider).toBe(config.provider);
+            });
+
+            it("should return a placeholder that works in a raw query", async () => {
+                const repo = books();
+
+                const rows = await repo.query<{ title: string }[]>(
+                    `select ${quote("title")} from ${quote("book")} where ${quote("pages")} > ${repo.getPlaceholder(0)} ` +
+                        `and ${quote("pages")} < ${repo.getPlaceholder(1)}`,
+                    { args: [90, 200] },
+                );
+
+                expect(rows.map(r => r.title)).toEqual(["Alpha"]);
+            });
+        });
+
+        describe("reads", () => {
+            it("should find everything without where", async () => {
+                expect(await books().findMany()).toHaveLength(6);
+            });
+
+            it("should order by one and by multiple fields", async () => {
+                expect((await books().findMany(undefined, { order: { pages: "DESC" } })).map(b => b.pages)).toEqual([
+                    300, 100, 50, 30, 20, 10,
+                ]);
+
+                const result = await books().findMany(
+                    { pages: { lte: 50 } },
+                    { order: [{ pages: "asc" }, { id: "desc" }] },
+                );
+
+                expect(result.map(b => b.title)).toEqual(["Orphan", "Sale 100% off", "Sale 1000 off", "Gamma"]);
+            });
+
+            it("should order by a to-one relation field", async () => {
+                const result = await books().findMany(
+                    { author: { _with: {} } },
+                    { order: { author: { name: "DESC" } } },
+                );
+
+                expect(result[0]!.title).toBe("Gamma");
+            });
+
+            it("should apply limit and offset", async () => {
+                const result = await books().findMany(undefined, {
+                    order: { pages: "asc" },
+                    pagination: { limit: 2, offset: 1 },
+                });
+
+                expect(result.map(b => b.title)).toEqual(["Sale 100% off", "Sale 1000 off"]);
+            });
+
+            it("should apply an offset without limit", async () => {
+                const result = await books().findMany(undefined, {
+                    order: { pages: "asc" },
+                    pagination: { offset: 4 },
+                });
+
+                expect(result.map(b => b.title)).toEqual(["Alpha", "beta"]);
+            });
+
+            it("should return nothing with limit 0", async () => {
+                expect(await books().findMany(undefined, { pagination: { limit: 0 } })).toEqual([]);
+            });
+
+            it("should findOne with order and offset", async () => {
+                expect((await books().findOne(undefined, { order: { pages: "DESC" } }))?.title).toBe("beta");
+                expect(
+                    (await books().findOne(undefined, { order: { pages: "DESC" }, pagination: { offset: 1 } }))?.title,
+                ).toBe("Alpha");
+                expect(await books().findOne({ title: "nope" })).toBeNull();
+            });
+
+            it("should throw NOT_FOUND on findOneOrThrow", async () => {
+                expect(await codeOf(books().findOneOrThrow({ title: "nope" }))).toBe(AdapterErrorCode.NOT_FOUND);
+                expect((await books().findOneOrThrow({ title: "Gamma" })).pages).toBe(50);
+            });
+
+            it("should check existence and count", async () => {
+                expect(await books().exists()).toBe(true);
+                expect(await books().exists({ title: "nope" })).toBe(false);
+                expect(await books().count()).toBe(6);
+                expect(await books().count({ pages: { gt: 50 } })).toBe(2);
+            });
+        });
+
+        describe("where operators", () => {
+            const find = async (where: any) => titlesOf(await books().findMany(where));
+
+            it("should filter with comparison operators", async () => {
+                expect(await find({ pages: { gt: 100 } })).toEqual(["beta"]);
+                expect(await find({ pages: { gte: 100, lt: 300 } })).toEqual(["Alpha"]);
+                expect(await find({ pages: { between: [30, 100] } })).toEqual(["Alpha", "Gamma", "Sale 1000 off"]);
+                expect(await find({ pages: { equals: 50 } })).toEqual(["Gamma"]);
+            });
+
+            it("should filter with in, notIn and not", async () => {
+                expect(await find({ pages: { in: [50, 100] } })).toEqual(["Alpha", "Gamma"]);
+                expect(await find({ pages: { in: [] } })).toEqual([]);
+                expect(await find({ pages: { notIn: [10, 20, 30, 50, 300] } })).toEqual(["Alpha"]);
+                expect(await find({ pages: { not: 100 } })).toHaveLength(5);
+                expect(await find({ pages: { not: { in: [10, 20, 30, 50] } } })).toEqual(["Alpha", "beta"]);
+            });
+
+            it("should filter with the string operators", async () => {
+                expect(await find({ title: { contains: "lph" } })).toEqual(["Alpha"]);
+                expect(await find({ title: { startsWith: "Sale" } })).toEqual(["Sale 100% off", "Sale 1000 off"]);
+                expect(await find({ title: { endsWith: "off" } })).toEqual(["Sale 100% off", "Sale 1000 off"]);
+                expect(await find({ title: { like: "G%a" } })).toEqual(["Gamma"]);
+            });
+
+            it("should treat the wildcards as wildcards by default", async () => {
+                expect(await find({ title: { contains: "100%" } })).toEqual(["Sale 100% off", "Sale 1000 off"]);
+            });
+
+            it.skipIf(!capabilities.likeEscape)("should escape the wildcards with escapeLikeWildcards", async () => {
+                const result = await books({ escapeLikeWildcards: true }).findMany({ title: { contains: "100%" } });
+
+                expect(titlesOf(result)).toEqual(["Sale 100% off"]);
+            });
+
+            it(`should ${capabilities.caseInsensitiveLike ? "" : "not "}ignore the case of a plain contains`, async () => {
+                expect(await find({ title: { contains: "ALPHA" } })).toEqual(
+                    capabilities.caseInsensitiveLike ? ["Alpha"] : [],
+                );
+            });
+
+            it("should filter without case using lower()", async () => {
+                expect(await find({ title: { contains: "ALPHA", ignoreCase: true } })).toEqual(["Alpha"]);
+                expect(await find({ title: { startsWith: "BE", ignoreCase: true } })).toEqual(["beta"]);
+                expect(await find({ title: { endsWith: "MA", ignoreCase: true } })).toEqual(["Gamma"]);
+                expect(await find({ title: { like: "G%A", ignoreCase: true } })).toEqual(["Gamma"]);
+            });
+
+            it("should combine several operators on the same field", async () => {
+                expect(await find({ title: { contains: "a", startsWith: "G" } })).toEqual(["Gamma"]);
+                expect(await find({ title: { contains: "A", startsWith: "g", ignoreCase: true } })).toEqual(["Gamma"]);
+                expect(await find({ pages: { between: [10, 100], gte: 50 } })).toEqual(["Alpha", "Gamma"]);
+            });
+
+            it("should filter with AND, OR and NOT", async () => {
+                expect(await find({ OR: [{ pages: { lt: 20 } }, { title: "beta" }] })).toEqual(["Orphan", "beta"]);
+                expect(await find({ AND: [{ pages: { gt: 20 } }, { pages: { lt: 100 } }] })).toEqual([
+                    "Gamma",
+                    "Sale 1000 off",
+                ]);
+                expect(await find({ NOT: { pages: { gte: 20 } } })).toEqual(["Orphan"]);
+                expect(await find({ NOT: [] })).toHaveLength(6);
+                expect(await find({ OR: [], pages: 50 })).toEqual([]);
+            });
+
+            it("should filter by booleans, nulls and dates", async () => {
+                expect(await find({ published: true })).toEqual(["Alpha", "beta"]);
+                expect(await find({ published: false })).toEqual(["Gamma", "Orphan", "Sale 100% off", "Sale 1000 off"]);
+                expect(await find({ publishedAt: null })).toHaveLength(5);
+                expect(await find({ publishedAt: { gt: new Date("2020-01-01T00:00:00.000Z") } })).toEqual(["Alpha"]);
+                expect(await find({ publishedAt: { lt: new Date("2020-01-01T00:00:00.000Z") } })).toEqual([]);
+            });
+
+            it("should filter by a to-one relation", async () => {
+                expect(await find({ author: { _with: { name: "Bob" } } })).toEqual(["Gamma"]);
+                expect(await find({ author: { _with: { name: { contains: "BO", ignoreCase: true } } } })).toEqual([
+                    "Gamma",
+                ]);
+                expect(await find({ author: { _without: { name: "Bob" } } })).toEqual([
+                    "Alpha",
+                    "Orphan",
+                    "Sale 100% off",
+                    "Sale 1000 off",
+                    "beta",
+                ]);
+                expect(await find({ author: null })).toEqual(["Orphan", "Sale 100% off", "Sale 1000 off"]);
+            });
+
+            it("should filter by a to-many relation", async () => {
+                const findAuthors = async (where: any) => namesOf(await authors().findMany(where));
+
+                expect(await findAuthors({ books: { _some: { pages: { gt: 200 } } } })).toEqual(["Ana"]);
+                expect(await findAuthors({ books: { _none: { pages: { gt: 200 } } } })).toEqual(["Bob", "Cy"]);
+                expect(await findAuthors({ books: { _every: { pages: { gt: 60 } } } })).toEqual(["Ana", "Cy"]);
+                expect(await findAuthors({ books: { _some: {} } })).toEqual(["Ana", "Bob"]);
+                expect(await findAuthors({ books: { _none: {} } })).toEqual(["Cy"]);
+            });
+        });
+
+        describe("select, relations and relationsOptions", () => {
+            const byName = { name: "asc" } as const;
+
+            it("should select only the given scalar fields (and the primary key)", async () => {
+                const [gamma] = await books().findMany({ title: "Gamma" }, { select: { title: true } });
+
+                expect(gamma!.title).toBe("Gamma");
+                expect(gamma!.id).toEqual(expect.any(Number));
+                expect(gamma!.pages).toBeUndefined();
+                expect(gamma!.published).toBeUndefined();
+            });
+
+            it("should load a to-many relation", async () => {
+                const [ana, bob, cy] = await authors().findMany(undefined, {
+                    relations: { books: true },
+                    order: byName,
+                });
+
+                expect(titlesOf(ana!.books as unknown as Book[])).toEqual(["Alpha", "beta"]);
+                expect(titlesOf(bob!.books as unknown as Book[])).toEqual(["Gamma"]);
+                expect((cy!.books as unknown as Book[]).length).toBe(0);
+            });
+
+            it("should load a to-one relation", async () => {
+                const result = await books().findMany(
+                    { pages: { lte: 100 } },
+                    { relations: { author: true }, order: { pages: "asc" } },
+                );
+
+                expect(result.map(b => b.author?.name ?? null)).toEqual([null, null, null, "Bob", "Ana"]);
+            });
+
+            it("should filter a to-many relation without touching the parents", async () => {
+                const result = await authors().findMany(undefined, {
+                    relations: { books: true },
+                    relationsOptions: { books: { where: { pages: { gt: 100 } } } },
+                    order: byName,
+                });
+
+                expect(result.map(a => a.name)).toEqual(["Ana", "Bob", "Cy"]);
+                expect(result.map(a => titlesOf(a.books as unknown as Book[]))).toEqual([["beta"], [], []]);
+            });
+
+            it("should filter a relation without case", async () => {
+                const result = await authors().findMany(undefined, {
+                    relations: { books: true },
+                    relationsOptions: { books: { where: { title: { contains: "ALPHA", ignoreCase: true } } } },
+                    order: byName,
+                });
+
+                expect(result.map(a => titlesOf(a.books as unknown as Book[]))).toEqual([["Alpha"], [], []]);
+            });
+
+            it("should order and paginate a to-many relation per parent", async () => {
+                const result = await authors().findMany(undefined, {
+                    relations: { books: true },
+                    relationsOptions: { books: { order: { pages: "desc" }, pagination: { limit: 1 } } },
+                    order: byName,
+                });
+
+                expect(result.map(a => (a.books as unknown as Book[]).map(b => b.title))).toEqual([
+                    ["beta"],
+                    ["Gamma"],
+                    [],
+                ]);
+            });
+
+            it("should paginate a to-many relation with an offset", async () => {
+                const result = await authors().findMany(undefined, {
+                    relations: { books: true },
+                    relationsOptions: { books: { order: { pages: "asc" }, pagination: { limit: 1, offset: 1 } } },
+                    order: byName,
+                });
+
+                expect(result.map(a => (a.books as unknown as Book[]).map(b => b.title))).toEqual([["beta"], [], []]);
+            });
+        });
+
+        describe("writes", () => {
+            it("should create a record and return it with its generated id and defaults", async () => {
+                const created = await books().create({ title: "New", pages: 7 });
+
+                expect(created.id).toEqual(expect.any(Number));
+                expect(created.published).toBe(false);
+                expect(created.publishedAt ?? null).toBeNull();
+                expect(await books().count()).toBe(7);
+            });
+
+            it("should round-trip booleans, dates, unicode and null", async () => {
+                const created = await books().create({
+                    title: "Ação ✓ 日本語 😀",
+                    pages: 2_000_000_000,
+                    published: true,
+                    publishedAt: PUBLISHED_AT,
+                });
+                const found = await books().findOneOrThrow({ id: created.id });
+
+                expect(found.title).toBe("Ação ✓ 日本語 😀");
+                expect(found.pages).toBe(2_000_000_000);
+                expect(found.published).toBe(true);
+                expect(found.publishedAt).toBeInstanceOf(Date);
+
+                if (capabilities.dateMilliseconds) {
+                    expect(found.publishedAt!.toISOString()).toBe(PUBLISHED_AT.toISOString());
+                } else {
+                    expect(Math.abs(found.publishedAt!.getTime() - PUBLISHED_AT.getTime())).toBeLessThan(1000);
+                }
+            });
+
+            it("should update one record found by the where", async () => {
+                const updated = await books().update({ title: { startsWith: "Gam" } }, { pages: 51 });
+
+                expect(updated.pages).toBe(51);
+                expect((await books().findOneOrThrow({ title: "Gamma" })).pages).toBe(51);
+            });
+
+            it("should throw NOT_FOUND when updating or deleting nothing", async () => {
+                expect(await codeOf(books().update({ title: "nope" }, { pages: 1 }))).toBe(AdapterErrorCode.NOT_FOUND);
+                expect(await codeOf(books().delete({ title: "nope" }))).toBe(AdapterErrorCode.NOT_FOUND);
+            });
+
+            it("should delete one record found by the where", async () => {
+                const deleted = await books().delete({ pages: { gt: 200 } });
+
+                expect(deleted.title).toBe("beta");
+                expect(await books().count()).toBe(5);
+            });
+
+            it("should save (insert and update) and saveMany", async () => {
+                const inserted = await books().save({ title: "Saved", pages: 1 });
+                const updated = await books().save({ id: inserted.id, title: "Saved 2", pages: 2 });
+
+                expect(updated.id).toBe(inserted.id);
+                expect(updated.title).toBe("Saved 2");
+
+                const many = await books().saveMany([
+                    { title: "M1", pages: 1 },
+                    { id: inserted.id, title: "Saved 3", pages: 3 },
+                ]);
+
+                expect(many).toHaveLength(2);
+                expect(await books().count()).toBe(8);
+                expect((await books().findOneOrThrow({ id: inserted.id })).title).toBe("Saved 3");
+            });
+
+            it("should upsert using the where", async () => {
+                expect(
+                    (await books().upsert({ title: "Gamma" }, { title: "Gamma", pages: 1 }, { pages: 60 })).pages,
+                ).toBe(60);
+                expect((await books().upsert({ title: "New" }, { title: "New", pages: 1 }, { pages: 2 })).pages).toBe(
+                    1,
+                );
+                expect(await books().count()).toBe(7);
+            });
+        });
+
+        describe("bulk writes", () => {
+            it("should createMany", async () => {
+                expect(
+                    await books().createMany([
+                        { title: "B1", pages: 1 },
+                        { title: "B2", pages: 2 },
+                    ]),
+                ).toEqual({
+                    count: 2,
+                });
+                expect(await books().count()).toBe(8);
+            });
+
+            it("should createManyReturning the inserted records", async () => {
+                const result = await books().createManyReturning([
+                    { title: "B1", pages: 1 },
+                    { title: "B2", pages: 2 },
+                ]);
+
+                expect(titlesOf(result)).toEqual(["B1", "B2"]);
+                expect(result.every(b => typeof b.id === "number")).toBe(true);
+            });
+
+            describe("rows with different columns", () => {
+                const rowsWithDifferentKeys = async () => {
+                    const ana = await authors().findOneOrThrow({ name: "Ana" });
+
+                    // The first row has the fewest keys, which is what used to lose values on Oracle. Only nullable columns
+                    // vary: SQLite has no DEFAULT in `VALUES`, so a missing NOT NULL column would become NULL there.
+                    return [
+                        { title: "H1", pages: 1 },
+                        { title: "H2", pages: 2, author: ana.id as any },
+                        { title: "H3", pages: 3, publishedAt: PUBLISHED_AT },
+                    ];
+                };
+
+                const expectEveryValueSaved = async () => {
+                    const saved = await books().findMany(
+                        { title: { startsWith: "H" } },
+                        { order: { pages: "asc" }, relations: { author: true } },
+                    );
+
+                    expect(saved.map(b => b.author?.name ?? null)).toEqual([null, "Ana", null]);
+                    expect(saved.map(b => b.publishedAt != null)).toEqual([false, false, true]);
+                };
+
+                it("should keep every value with createMany", async () => {
+                    expect(await books().createMany(await rowsWithDifferentKeys())).toEqual({ count: 3 });
+
+                    await expectEveryValueSaved();
+                });
+
+                it("should keep every value with createManyReturning", async () => {
+                    expect(await books().createManyReturning(await rowsWithDifferentKeys())).toHaveLength(3);
+
+                    await expectEveryValueSaved();
+                });
+            });
+
+            it.skipIf(!capabilities.insertIgnore)(
+                "should skip the conflicts with createMany ignoreConflicts",
+                async () => {
+                    const result = await authors().createMany([{ name: "Ana" }, { name: "Dan" }], {
+                        ignoreConflicts: true,
+                    });
+
+                    expect(result).toEqual({ count: 1 });
+                    expect(namesOf(await authors().findMany())).toEqual(["Ana", "Bob", "Cy", "Dan"]);
+                },
+            );
+
+            it.skipIf(!capabilities.returning || !capabilities.insertIgnore)(
+                "should return only the inserted records with createManyReturning ignoreConflicts",
+                async () => {
+                    const result = await authors().createManyReturning([{ name: "Ana" }, { name: "Dan" }], {
+                        ignoreConflicts: true,
+                    });
+
+                    expect(namesOf(result)).toEqual(["Dan"]);
+                },
+            );
+
+            it.skipIf(capabilities.returning)(
+                "should reject createManyReturning ignoreConflicts with NOT_SUPPORTED",
+                async () => {
+                    expect(
+                        await codeOf(authors().createManyReturning([{ name: "Dan" }], { ignoreConflicts: true })),
+                    ).toBe(AdapterErrorCode.NOT_SUPPORTED);
+                },
+            );
+
+            it("should updateMany, deleteMany and report the counts", async () => {
+                expect(await books().updateMany({ pages: { lt: 25 } }, { pages: 1 })).toEqual({ count: 2 });
+                expect(await books().updateMany({ title: "nope" }, { pages: 1 })).toEqual({ count: 0 });
+                expect(await books().deleteMany({ pages: 1 })).toEqual({ count: 2 });
+                expect(await books().count()).toBe(4);
+            });
+
+            it("should updateMany and deleteMany with a where on a relation", async () => {
+                expect(await books().updateMany({ author: { _with: { name: "Bob" } } }, { pages: 1 })).toEqual({
+                    count: 1,
+                });
+                expect(await books().deleteMany({ author: { _with: { name: "Bob" } } })).toEqual({ count: 1 });
+            });
+
+            it("should updateManyReturning the matching records", async () => {
+                const result = await books().updateManyReturning({ title: { startsWith: "Sale" } }, { pages: 1 });
+
+                expect(titlesOf(result)).toEqual(["Sale 100% off", "Sale 1000 off"]);
+                expect(result.every(b => b.pages === 1)).toBe(true);
+                expect(await books().updateManyReturning({ title: "nope" }, { pages: 1 })).toEqual([]);
+            });
+
+            it("should deleteManyReturning the matching records", async () => {
+                const result = await books().deleteManyReturning({ pages: { lte: 20 } });
+
+                expect(titlesOf(result)).toEqual(["Orphan", "Sale 100% off"]);
+                expect(await books().count()).toBe(4);
+            });
+
+            it("should work with the default and the NONE lock modes", async () => {
+                expect(await books().updateManyReturning({ title: "Gamma" }, { pages: 51 })).toHaveLength(1);
+                expect(
+                    await books({ manyReturningLockMode: LockMode.NONE }).deleteManyReturning({ title: "Gamma" }),
+                ).toHaveLength(1);
+            });
+
+            it.skipIf(!capabilities.rowLockVariants)("should work with NOWAIT and SKIP LOCKED lock modes", async () => {
+                expect(
+                    await books({ manyReturningLockMode: LockMode.PESSIMISTIC_WRITE_OR_FAIL }).updateManyReturning(
+                        { title: "Gamma" },
+                        { pages: 52 },
+                    ),
+                ).toHaveLength(1);
+                expect(
+                    await books({ manyReturningLockMode: LockMode.PESSIMISTIC_PARTIAL_WRITE }).deleteManyReturning({
+                        title: "Gamma",
+                    }),
+                ).toHaveLength(1);
+            });
+        });
+
+        describe("atomic updates", () => {
+            it("should increment, decrement, multiply and divide one record", async () => {
+                const gamma = { title: "Gamma" };
+
+                expect((await books().incrementOne("pages", 5, gamma)).pages).toBe(55);
+                expect((await books().decrementOne("pages", 5, gamma)).pages).toBe(50);
+                expect((await books().multiplyOne("pages", 2, gamma)).pages).toBe(100);
+                expect((await books().divideOne("pages", 4, gamma)).pages).toBe(25);
+            });
+
+            it("should apply the operations to many records", async () => {
+                const sale = { title: { startsWith: "Sale" } };
+
+                expect(await books().incrementMany("pages", 1, sale)).toEqual({ count: 2 });
+                expect(await books().decrementMany("pages", 1, sale)).toEqual({ count: 2 });
+                expect(await books().multiplyMany("pages", 2, sale)).toEqual({ count: 2 });
+                expect(await books().divideMany("pages", 2, sale)).toEqual({ count: 2 });
+                expect((await books().findMany(sale)).map(b => b.pages).sort((a, b) => a - b)).toEqual([20, 30]);
+            });
+
+            it("should throw NOT_FOUND on a missing record", async () => {
+                expect(await codeOf(books().incrementOne("pages", 1, { title: "nope" }))).toBe(
+                    AdapterErrorCode.NOT_FOUND,
+                );
+            });
+        });
+
+        describe("aggregations", () => {
+            it("should aggregate with and without where", async () => {
+                expect(await books().sum("pages")).toBe(510);
+                expect(await books().sum("pages", { pages: { gt: 50 } })).toBe(400);
+                expect(await books().sum("pages", { author: { _with: { name: "Ana" } } })).toBe(400);
+                expect(await books().max("pages", { title: { startsWith: "Sale" } })).toBe(30);
+                expect(await books().min("pages")).toBe(10);
+                expect(await books().average("pages")).toBeCloseTo(85, 5);
+            });
+
+            it("should return null when nothing matches", async () => {
+                expect(await books().min("pages", { title: "nope" })).toBeNull();
+                expect(await books().sum("pages", { title: "nope" })).toBeNull();
+            });
+        });
+
+        describe("raw queries", () => {
+            it("should run a select with args", async () => {
+                const rows = await books().query<{ title: string }[]>(
+                    `select ${quote("title")} from ${quote("book")} where ${quote("pages")} = ?`,
+                    { args: [50] },
+                );
+
+                expect(rows).toEqual([{ title: "Gamma" }]);
+            });
+
+            it("should escape the values (no SQL injection through args)", async () => {
+                const rows = await books().query<unknown[]>(
+                    `select ${quote("id")} from ${quote("book")} where ${quote("title")} = ?`,
+                    { args: ["x' or '1'='1"] },
+                );
+
+                expect(rows).toEqual([]);
+            });
+
+            it("should return the affected rows of a modifying query", async () => {
+                const affected = await books().query<number>(
+                    `update ${quote("book")} set ${quote("pages")} = ? where ${quote("pages")} < ?`,
+                    { args: [1, 25], modifying: true },
+                );
+
+                expect(affected).toBe(2);
+            });
+        });
+
+        describe("transactions", () => {
+            it("should commit what is written inside runInTransaction", async () => {
+                await books().runInTransaction(async tx => {
+                    await books().create({ title: "In tx", pages: 1 }, { db: tx });
+                    await books().create({ title: "In tx 2", pages: 1 }, { db: tx });
+                });
+
+                expect(await books().count()).toBe(8);
+            });
+
+            it("should roll back and rethrow an error thrown by the user, untouched", async () => {
+                class DomainError extends Error {}
+                const original = new DomainError("business rule");
+
+                const error = await catchError(
+                    books().runInTransaction(async tx => {
+                        await books().create({ title: "In tx", pages: 1 }, { db: tx });
+
+                        throw original;
+                    }),
+                );
+
+                expect(error).toBe(original);
+                expect(await books().count()).toBe(6);
+            });
+
+            it("should roll back and map a database error raised inside the transaction", async () => {
+                const code = await codeOf(
+                    books().runInTransaction(async tx => {
+                        await books().create({ title: "In tx", pages: 1 }, { db: tx });
+                        await authors().create({ name: "Ana" }, { db: tx });
+                    }),
+                );
+
+                expect(code).toBe(AdapterErrorCode.UNIQUE_CONSTRAINT_VIOLATION);
+                expect(await books().count()).toBe(6);
+            });
+
+            it("should return the value of the callback", async () => {
+                expect(await books().runInTransaction(async tx => await books().count(undefined, { db: tx }))).toBe(6);
+            });
+
+            it.skipIf(!capabilities.isolatedReadsDuringTransaction)(
+                "should not show uncommitted writes to a read outside of the transaction",
+                async () => {
+                    await books().runInTransaction(async tx => {
+                        await books().create({ title: "Uncommitted", pages: 1 }, { db: tx });
+
+                        expect(await books().count()).toBe(6);
+                        expect(await books().count(undefined, { db: tx })).toBe(7);
+                    });
+
+                    expect(await books().count()).toBe(7);
+                },
+            );
+
+            it("should reuse the transaction given in db for nested adapter calls", async () => {
+                await books().runInTransaction(async tx => {
+                    await books().saveMany(
+                        [
+                            { title: "N1", pages: 1 },
+                            { title: "N2", pages: 2 },
+                        ],
+                        { db: tx },
+                    );
+                    await books().deleteMany({ title: { startsWith: "N" } }, { db: tx });
+                });
+
+                expect(await books().count()).toBe(6);
+            });
+
+            it.each(capabilities.isolationLevels)("should accept the %s isolation level", async level => {
+                const count = await books().runInTransaction(async tx => await books().count(undefined, { db: tx }), {
+                    isolationLevel: level,
+                });
+
+                expect(count).toBe(6);
+            });
+
+            it.skipIf(!capabilities.transactionTimeout)(
+                "should abort the transaction when timeoutMs is exceeded",
+                async () => {
+                    const code = await codeOf(
+                        books().runInTransaction(
+                            async tx => {
+                                await new Promise(resolve => setTimeout(resolve, 200));
+                                await books().create({ title: "Too late", pages: 1 }, { db: tx });
+                            },
+                            { timeoutMs: 20 },
+                        ),
+                    );
+
+                    expect(code).toBe(AdapterErrorCode.TIMEOUT);
+                    expect(await books().count()).toBe(6);
+                },
+            );
+
+            it("should run the static execInTransaction", async () => {
+                const count = await VSRepoMikroOrmAdapter.execInTransaction(orm.em.fork(), async tx => {
+                    await books().create({ title: "Static", pages: 1 }, { db: tx });
+
+                    return await books().count(undefined, { db: tx });
+                });
+
+                expect(count).toBe(7);
+            });
+
+            it.skipIf(!capabilities.deadlockDetection)("should map a deadlock to DEADLOCK", async () => {
+                const [ana, bob] = await authors().findMany(undefined, { order: { name: "asc" } });
+                const lock = (tx: SqlEntityManager, id: number) =>
+                    authors().update({ id }, { name: `locked-${id}` }, { db: tx });
+                const pause = () => new Promise(resolve => setTimeout(resolve, 300));
+
+                const results = await Promise.allSettled([
+                    books().runInTransaction(async tx => {
+                        await lock(tx, ana!.id);
+                        await pause();
+                        await lock(tx, bob!.id);
+                    }),
+                    books().runInTransaction(async tx => {
+                        await lock(tx, bob!.id);
+                        await pause();
+                        await lock(tx, ana!.id);
+                    }),
+                ]);
+
+                const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+
+                expect(rejected).toHaveLength(1);
+                expect(rejected[0]!.reason).toBeInstanceOf(VSRepoAdapterError);
+                expect(rejected[0]!.reason.code).toBe(AdapterErrorCode.DEADLOCK);
+            });
+        });
+
+        describe("error mapping", () => {
+            it("should map a duplicated unique value to UNIQUE_CONSTRAINT_VIOLATION", async () => {
+                expect(await codeOf(authors().create({ name: "Ana" }))).toBe(
+                    AdapterErrorCode.UNIQUE_CONSTRAINT_VIOLATION,
+                );
+                expect(await codeOf(authors().createMany([{ name: "Ana" }]))).toBe(
+                    AdapterErrorCode.UNIQUE_CONSTRAINT_VIOLATION,
+                );
+                expect(await codeOf(authors().update({ name: "Bob" }, { name: "Ana" }))).toBe(
+                    AdapterErrorCode.UNIQUE_CONSTRAINT_VIOLATION,
+                );
+            });
+
+            it("should map a missing required value to NOT_NULL_VIOLATION", async () => {
+                expect(await codeOf(books().createMany([{ pages: 1 } as any]))).toBe(
+                    AdapterErrorCode.NOT_NULL_VIOLATION,
+                );
+            });
+
+            it("should map a dangling foreign key to FOREIGN_KEY_VIOLATION", async () => {
+                expect(
+                    await codeOf(books().createMany([{ title: "Dangling", pages: 1, author: 999_999 as any }])),
+                ).toBe(AdapterErrorCode.FOREIGN_KEY_VIOLATION);
+            });
+
+            it("should map the update to a dangling foreign key to FOREIGN_KEY_VIOLATION", async () => {
+                expect(await codeOf(books().update({ title: "Gamma" }, { author: 999_999 as any }))).toBe(
+                    AdapterErrorCode.FOREIGN_KEY_VIOLATION,
+                );
+            });
+
+            it("should map an unknown table to TABLE_OR_COLUMN_NOT_FOUND", async () => {
+                expect(await codeOf(books().query(`select * from ${quote("table_that_does_not_exist")}`))).toBe(
+                    AdapterErrorCode.TABLE_OR_COLUMN_NOT_FOUND,
+                );
+            });
+
+            it("should map an unknown column to TABLE_OR_COLUMN_NOT_FOUND", async () => {
+                expect(
+                    await codeOf(books().query(`select ${quote("column_that_does_not_exist")} from ${quote("book")}`)),
+                ).toBe(AdapterErrorCode.TABLE_OR_COLUMN_NOT_FOUND);
+            });
+
+            it("should map a syntax error to INVALID_QUERY", async () => {
+                // Not `selec ...`: T-SQL reads a statement that starts with an identifier as an `EXEC` of a procedure
+                // (error 2812, "could not find stored procedure"), and SQL Server only reports a bare token like `)` as
+                // a syntax error (102) instead of "near the keyword" (156).
+                expect(await codeOf(books().query("select )"))).toBe(AdapterErrorCode.INVALID_QUERY);
+            });
+
+            it("should keep the original driver error in originalError", async () => {
+                const error = await catchError(authors().create({ name: "Ana" }));
+
+                expect(error.originalError).toBeInstanceOf(Error);
+                expect(error.message).toContain("'create' failed");
+            });
+
+            it("should reject an unknown property with FIELD_NOT_FOUND", async () => {
+                expect(await codeOf(books().incrementOne("nope" as any, 1, { title: "Gamma" }))).toBe(
+                    AdapterErrorCode.FIELD_NOT_FOUND,
+                );
+            });
+        });
+    });
+}

@@ -1,0 +1,263 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+    workflow_call:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    lint:
+        name: Lint
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: latest
+
+            - name: Install dependencies
+              run: bun install --frozen-lockfile
+
+            - name: Type Check
+              run: bun run typecheck
+
+            - name: Lint
+              run: bun run lint
+
+            - name: Format Check
+              run: bun run format:check
+
+    test:
+        name: Tests (Node ${{ matrix.node-version }})
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                node-version: [22, 24, 26]
+
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: latest
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: ${{ matrix.node-version }}
+
+            - name: Install dependencies
+              run: bun install --frozen-lockfile
+
+            - name: Run tests on Node ${{ matrix.node-version }}
+              run: npm test
+
+    # SQLite, sql.js, libSQL and PGlite run in memory, so they need no service. PostgreSQL, MySQL and MariaDB run as
+    # service containers.
+    integration:
+        name: Integration (SQLite, sql.js, libSQL, PGlite, PostgreSQL, MySQL, MariaDB)
+        runs-on: ubuntu-latest
+        needs: [lint, test]
+        timeout-minutes: 15
+
+        services:
+            postgres:
+                image: postgres:16
+                env:
+                    POSTGRES_USER: vsrepo
+                    POSTGRES_PASSWORD: vsrepo
+                    POSTGRES_DB: vsrepo_test
+                ports:
+                    - 5432:5432
+                options: >-
+                    --health-cmd "pg_isready -U vsrepo"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 10
+
+            mysql:
+                image: mysql:8.4
+                env:
+                    MYSQL_ROOT_PASSWORD: root
+                    MYSQL_DATABASE: vsrepo_test
+                    MYSQL_USER: vsrepo
+                    MYSQL_PASSWORD: vsrepo
+                ports:
+                    - 3306:3306
+                options: >-
+                    --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -proot"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 20
+
+            mariadb:
+                image: mariadb:11.4
+                env:
+                    MARIADB_ROOT_PASSWORD: root
+                    MARIADB_DATABASE: vsrepo_test
+                    MARIADB_USER: vsrepo
+                    MARIADB_PASSWORD: vsrepo
+                ports:
+                    - 3307:3306
+                options: >-
+                    --health-cmd "healthcheck.sh --connect --innodb_initialized"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 20
+
+        env:
+            POSTGRES_URL: postgresql://vsrepo:vsrepo@localhost:5432/vsrepo_test
+            MYSQL_URL: mysql://vsrepo:vsrepo@localhost:3306/vsrepo_test
+            MARIADB_URL: mysql://vsrepo:vsrepo@localhost:3307/vsrepo_test
+
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: latest
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 22
+
+            - name: Install dependencies
+              run: bun install --frozen-lockfile
+
+            - name: Run integration tests
+              run: bun run test:integration test/sqlite test/sqljs test/libsql test/pglite test/postgres test/mysql test/mariadb
+
+    # SQL Server is isolated: its image is heavy and slow to start, so it must not delay (or break) the other
+    # databases.
+    integration-mssql:
+        name: Integration (SQL Server)
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        # TODO: this job has never run against a real SQL Server yet. Remove `continue-on-error` once it has been
+        # green a couple of times (adjusting `test/mssql/mssql.spec.ts` if needed), so that it becomes a blocking check.
+        continue-on-error: true
+
+        services:
+            sqlserver:
+                image: mcr.microsoft.com/mssql/server:2022-latest
+                env:
+                    ACCEPT_EULA: "Y"
+                    MSSQL_SA_PASSWORD: Vsrepo_Test1
+                ports:
+                    - 1433:1433
+                options: >-
+                    --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P $MSSQL_SA_PASSWORD -Q 'SELECT 1'"
+                    --health-interval 10s
+                    --health-timeout 5s
+                    --health-retries 20
+                    --health-start-period 20s
+
+        env:
+            SQLSERVER_HOST: localhost
+            SQLSERVER_PORT: "1433"
+            SQLSERVER_USER: sa
+            SQLSERVER_PASSWORD: Vsrepo_Test1
+            SQLSERVER_NAME: vsrepo_test
+
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: latest
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 22
+
+            - name: Install dependencies
+              run: bun install --frozen-lockfile
+
+            # The container does not create the database by itself.
+            - name: Create database
+              run: |
+                  docker exec "$(docker ps -q --filter ancestor=mcr.microsoft.com/mssql/server:2022-latest)" \
+                    /opt/mssql-tools18/bin/sqlcmd -b -C -S localhost -U sa -P "$SQLSERVER_PASSWORD" \
+                    -Q "CREATE DATABASE $SQLSERVER_NAME"
+
+            - name: Run integration tests
+              run: bun run test:integration:mssql
+
+    integration-oracledb:
+        name: Integration (Oracle)
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        # TODO: this job has never run against a real Oracle Database yet. Remove `continue-on-error` once it has been
+        # green a couple of times (adjusting `test/oracledb/oracledb.spec.ts` if needed).
+        continue-on-error: true
+
+        services:
+            oracle:
+                image: gvenzl/oracle-free:23-slim-faststart
+                env:
+                    ORACLE_PASSWORD: Vsrepo_Test1
+                ports:
+                    - 1521:1521
+                options: >-
+                    --health-cmd healthcheck.sh
+                    --health-interval 10s
+                    --health-timeout 5s
+                    --health-retries 30
+                    --health-start-period 30s
+
+        env:
+            ORACLE_CONNECT_STRING: localhost:1521/FREEPDB1
+            ORACLE_USER: system
+            ORACLE_PASSWORD: Vsrepo_Test1
+            ORACLE_NAME: vsrepo_test
+
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: latest
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 22
+
+            - name: Install dependencies
+              run: bun install --frozen-lockfile
+
+            - name: Run integration tests
+              run: bun run test:integration:oracledb
+
+    build:
+        name: Build
+        runs-on: ubuntu-latest
+        needs: [lint, test, integration, integration-mssql, integration-oracledb]
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: latest
+
+            - name: Install dependencies
+              run: bun install --frozen-lockfile
+
+            - name: Build
+              run: bun run build
+
+            - name: Upload build artifact
+              uses: actions/upload-artifact@v7
+              with:
+                  name: dist
+                  path: dist/
+                  retention-days: 3

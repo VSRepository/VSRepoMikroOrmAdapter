@@ -123,8 +123,25 @@ function mapOrmError(error: ValidationError, operation: string): VSRepoAdapterEr
  *
  * Erros que não são do MikroORM (ex: um `UnauthorizedException` lançado pelo usuário dentro de uma
  * `runInTransaction`) são devolvidos intactos, e um `VSRepoAdapterError` já existente também não é reembrulhado.
+ *
+ * Quando o `signal` do timeout da transação já abortou, um erro que seria `UNKNOWN` vira `TIMEOUT`: o MikroORM
+ * rejeita a query abortada com um `DriverException` genérico, que não guarda o motivo do abort.
  */
-export function mapMikroOrmError(error: unknown, operation: string): unknown {
+export function mapMikroOrmError(error: unknown, operation: string, signal?: AbortSignal): unknown {
+    const mapped = mapWithoutSignal(error, operation);
+
+    if (signal?.aborted && mapped instanceof VSRepoAdapterError && mapped.code === AdapterErrorCode.UNKNOWN) {
+        return new VSRepoAdapterError(
+            `'${operation}' timed out`,
+            AdapterErrorCode.TIMEOUT,
+            mapped.originalError ?? error,
+        );
+    }
+
+    return mapped;
+}
+
+function mapWithoutSignal(error: unknown, operation: string): unknown {
     if (error instanceof VSRepoAdapterError) return error;
 
     if (error instanceof DriverException) return mapDriverError(error, operation);

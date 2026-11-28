@@ -131,6 +131,58 @@ describe("mapMikroOrmError", () => {
         });
     });
 
+    describe("signal do timeout da transação", () => {
+        const aborted = () => {
+            const controller = new AbortController();
+            controller.abort();
+
+            return controller.signal;
+        };
+
+        it("converte um erro UNKNOWN (DriverException genérico do abort) em TIMEOUT quando o signal abortou", () => {
+            const original = new DriverException(driverError());
+
+            const mapped = mapMikroOrmError(original, "runInTransaction", aborted()) as VSRepoAdapterError;
+
+            expect(mapped.code).toBe(AdapterErrorCode.TIMEOUT);
+            expect(mapped.originalError).toBe(original);
+        });
+
+        it("converte também um VSRepoAdapterError UNKNOWN vindo de uma chamada interna da transação", () => {
+            const inner = new VSRepoAdapterError("x", AdapterErrorCode.UNKNOWN, new Error("abort"));
+
+            const mapped = mapMikroOrmError(inner, "runInTransaction", aborted()) as VSRepoAdapterError;
+
+            expect(mapped.code).toBe(AdapterErrorCode.TIMEOUT);
+            expect(mapped.originalError).toBe(inner.originalError);
+        });
+
+        it("mantém os erros que têm um código específico, mesmo com o signal abortado", () => {
+            const mapped = mapMikroOrmError(
+                new UniqueConstraintViolationException(driverError()),
+                "runInTransaction",
+                aborted(),
+            ) as VSRepoAdapterError;
+
+            expect(mapped.code).toBe(AdapterErrorCode.UNIQUE_CONSTRAINT_VIOLATION);
+        });
+
+        it("não altera os erros do usuário nem o UNKNOWN com o signal ainda ativo", () => {
+            const user = new Error("business rule");
+
+            expect(mapMikroOrmError(user, "runInTransaction", aborted())).toBe(user);
+            expect(
+                (
+                    mapMikroOrmError(
+                        new DriverException(driverError()),
+                        "x",
+                        new AbortController().signal,
+                    ) as VSRepoAdapterError
+                ).code,
+            ).toBe(AdapterErrorCode.UNKNOWN);
+        });
+    });
+
     describe("passthrough", () => {
         it("não reembrulha um VSRepoAdapterError", () => {
             const error = new VSRepoAdapterError("x", AdapterErrorCode.NOT_FOUND, null);
