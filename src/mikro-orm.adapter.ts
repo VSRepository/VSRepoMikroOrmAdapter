@@ -10,6 +10,8 @@ import {
     RestrictAdapterMethodOptions,
     SimpleAdapterMethodOptions,
     UnwrapReference,
+    VSLogger,
+    VSLogLevel,
     VSRepoAdapter,
     VSRepoAdapterError,
     VSRepoTransactionOptions,
@@ -45,6 +47,7 @@ export class VSRepoMikroOrmAdapter<
     private readonly manyReturningLockMode: MikroOrmLockMode;
     private readonly provider: MikroOrmProvider;
     private readonly supportsStandaloneOffset: boolean;
+    private readonly logger: VSLogger;
 
     constructor(em: Em, config: MikroOrmConfig<Entity>) {
         super();
@@ -67,13 +70,26 @@ export class VSRepoMikroOrmAdapter<
             em.getPlatform(),
             config.provider ?? VSRepoMikroOrmAdapter.globalConfig.provider,
         );
+        this.logger = new VSLogger(
+            config.logLevel ?? VSRepoMikroOrmAdapter.globalConfig.logLevel ?? VSLogLevel.WARN,
+            this.constructor.name + "Logger",
+        );
 
         // SQLite e MySQL/MariaDB não aceitam `OFFSET` sem `LIMIT`; os demais (PostgreSQL, SQL Server, Oracle) aceitam.
         this.supportsStandaloneOffset = this.provider !== "sqlite" && this.provider !== "mysql";
+
+        this.logger.logInfo(
+            `${this.constructor.name} initialized for entity '${this.entityMetadata.className}' (pkName: '${this.pkName}', provider: '${this.provider}')`,
+        );
     }
 
     private static globalConfig: MikroOrmGlobalConfig = {};
 
+    /**
+     * Sets defaults (`provider`, `escapeLikeWildcards`, `manyReturningLockMode`, `logLevel`) for every adapter
+     * created **after** this call. It replaces the previous global config, and the config passed to each adapter's
+     * constructor takes precedence.
+     */
     static override setGlobalConfig(globalConfig: MikroOrmGlobalConfig): void {
         this.globalConfig = globalConfig;
     }
@@ -126,6 +142,21 @@ export class VSRepoMikroOrmAdapter<
             return await fn();
         } catch (error) {
             throw mapMikroOrmError(error, operation, signal);
+        }
+    }
+
+    /**
+     * Loga em `DEBUG` o que `build` devolve. O `build` só roda com o nível `DEBUG` ligado, então resolver os
+     * argumentos só para logar não custa nada nos demais níveis. Um erro ao montar ou serializar o log (ex: um
+     * objeto com referência circular) nunca derruba a operação.
+     */
+    private debug(build: () => [string, any?]): void {
+        if (this.logger.getLogLevel() > VSLogLevel.DEBUG) return;
+
+        try {
+            this.logger.logDebug(...build());
+        } catch {
+            // o log é só informativo
         }
     }
 
@@ -208,14 +239,20 @@ export class VSRepoMikroOrmAdapter<
      */
     private async findFirst(
         em: Em,
-        where: VSRepoWhere<Entity> | undefined,
-        options?: { order?: Ordering<Entity>; offset?: number; read?: MikroOrmReadOptions },
+        mikroWhere: any,
+        options?: { operation?: string; order?: Ordering<Entity>; offset?: number; read?: MikroOrmReadOptions },
     ): Promise<Entity | null> {
-        const [entity] = await em.find(this.entity, this.parseWhere(where), {
+        const findOptions = {
             orderBy: parseMikroOrmOrderBy(options?.order) as any,
             ...this.parsePagination({ limit: 1, offset: options?.offset }),
             ...(options?.read as any),
-        });
+        };
+
+        if (options?.operation) {
+            this.debug(() => [`Resolved find args for ${options.operation}:`, { where: mikroWhere, ...findOptions }]);
+        }
+
+        const [entity] = await em.find(this.entity, mikroWhere, findOptions);
 
         return (entity as Entity | undefined) ?? null;
     }
@@ -257,11 +294,9 @@ export class VSRepoMikroOrmAdapter<
      */
     private async writeThenRead(
         tx: Em,
-        options: ReadInput<Entity> | undefined,
+        read: MikroOrmReadOptions | undefined,
         write: (em: Em) => Promise<Entity>,
     ): Promise<Entity> {
-        const read = this.resolveRead(options);
-
         if (!read) return await write(tx);
 
         // O fork lê o banco e não enxerga o que o `tx` tem pendente (instâncias que o usuário alterou e ainda não
@@ -298,6 +333,8 @@ export class VSRepoMikroOrmAdapter<
             const args = options?.args ?? [];
             const modifying = options?.modifying ?? false;
 
+            this.debug(() => ["Running raw query:", { query, args, modifying }]);
+
             if (modifying) {
                 const result = await em.execute<{
                     affectedRows: number;
@@ -314,8 +351,10 @@ export class VSRepoMikroOrmAdapter<
     async findOne(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity | null> {
         return await this.withErrorMapping("findOne", async () => {
             const em: Em = options?.db ?? this.em;
+            const mikroWhere = this.parseWhere(where);
 
-            return await this.findFirst(em, where, {
+            return await this.findFirst(em, mikroWhere, {
+                operation: "findOne",
                 order: options?.order,
                 offset: options?.pagination?.offset,
                 read: this.resolveRead(options),
@@ -326,8 +365,10 @@ export class VSRepoMikroOrmAdapter<
     async findOneOrThrow(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity> {
         return await this.withErrorMapping("findOneOrThrow", async () => {
             const em: Em = options?.db ?? this.em;
+            const mikroWhere = this.parseWhere(where);
 
-            const entity = await this.findFirst(em, where, {
+            const entity = await this.findFirst(em, mikroWhere, {
+                operation: "findOneOrThrow",
                 order: options?.order,
                 offset: options?.pagination?.offset,
                 read: this.resolveRead(options),
@@ -343,18 +384,29 @@ export class VSRepoMikroOrmAdapter<
         return await this.withErrorMapping("findMany", async () => {
             const em: Em = options?.db ?? this.em;
 
-            return await em.find(this.entity, this.parseWhere(where), {
+            const mikroWhere = this.parseWhere(where);
+            const findOptions = {
                 orderBy: parseMikroOrmOrderBy(options?.order) as any,
                 ...this.parsePagination(options?.pagination),
                 ...(this.resolveRead(options) as any),
-            });
+            };
+
+            this.debug(() => ["Resolved find args for findMany:", { where: mikroWhere, ...findOptions }]);
+
+            return await em.find(this.entity, mikroWhere, findOptions);
         });
     }
 
     private async runTransactional<R>(em: Em | undefined, fn: (tx: Em) => Promise<R>): Promise<R> {
         const manager = em ?? this.em;
 
-        return await (manager.isInTransaction() ? fn(manager) : manager.transactional(fn));
+        if (manager.isInTransaction()) {
+            this.debug(() => ["Reusing an already-active transaction"]);
+
+            return await fn(manager);
+        }
+
+        return await manager.transactional(fn);
     }
 
     /**
@@ -377,19 +429,25 @@ export class VSRepoMikroOrmAdapter<
     }
 
     async save(obj: DeepPartial<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
-        return await this.withErrorMapping("save", async () => await this.saveWithoutMapping(obj, options));
+        return await this.withErrorMapping(
+            "save",
+            async () => await this.saveWithoutMapping(obj, this.resolveRead(options), options?.db),
+        );
     }
 
     /** `save` sem o mapeamento de erro, para o `saveMany` reaproveitar sem que um erro seja atribuído a `save`. */
     private async saveWithoutMapping(
         obj: DeepPartial<Entity>,
-        options?: SimpleAdapterMethodOptions<Entity>,
+        read: MikroOrmReadOptions | undefined,
+        tx?: Em,
     ): Promise<Entity> {
         const data = obj as any;
         const pk = data[this.pkName];
 
-        return await this.runTransactional(options?.db, async parent =>
-            this.writeThenRead(parent, options, async tx => {
+        return await this.runTransactional(tx, async parent =>
+            this.writeThenRead(parent, read, async tx => {
+                this.debug(() => ["Saving a record:", { pk, read }]);
+
                 const existing = pk === undefined ? null : await tx.findOne(this.entity, pk);
 
                 let entity;
@@ -411,11 +469,15 @@ export class VSRepoMikroOrmAdapter<
         return await this.withErrorMapping("saveMany", async () => {
             if (objs.length === 0) return [];
 
+            const read = this.resolveRead(options);
+
             return await this.runTransactional(options?.db, async tx => {
+                this.debug(() => [`Saving ${objs.length} record(s) individually inside a transaction`]);
+
                 const saved: Entity[] = [];
 
                 for (const obj of objs) {
-                    saved.push(await this.saveWithoutMapping(obj, { ...options, db: tx }));
+                    saved.push(await this.saveWithoutMapping(obj, read, tx));
                 }
 
                 return saved;
@@ -425,8 +487,12 @@ export class VSRepoMikroOrmAdapter<
 
     async create(obj: DeepPartial<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
         return await this.withErrorMapping("create", async () => {
+            const read = this.resolveRead(options);
+
             return await this.runTransactional(options?.db, async parent =>
-                this.writeThenRead(parent, options, async tx => {
+                this.writeThenRead(parent, read, async tx => {
+                    this.debug(() => ["Creating a record:", { read }]);
+
                     const entity = tx.create(this.entity, obj as any);
 
                     await tx.flush();
@@ -455,6 +521,10 @@ export class VSRepoMikroOrmAdapter<
                 qb.onConflict().ignore();
             }
 
+            this.debug(() => [
+                `Inserting ${objs.length} row(s) for createMany (ignoreConflicts: ${options?.ignoreConflicts ?? false})`,
+            ]);
+
             const result = await qb.execute("run");
 
             return { count: result.affectedRows };
@@ -472,11 +542,17 @@ export class VSRepoMikroOrmAdapter<
 
             if (objs.length === 0) return [];
 
+            const read = this.resolveRead(options);
+            const insertRows = this.normalizeInsertRows(objs);
+
             return await this.runTransactional(options?.db, async tx => {
-                const insertRows = this.normalizeInsertRows(objs);
                 let pks: unknown[];
 
                 if (options?.ignoreConflicts) {
+                    this.debug(() => [
+                        `Inserting ${objs.length} row(s) for createManyReturning (ignoreConflicts: true)`,
+                    ]);
+
                     const rows = await tx
                         .createQueryBuilder(this.entity)
                         .insert(insertRows)
@@ -487,12 +563,22 @@ export class VSRepoMikroOrmAdapter<
 
                     pks = rows.map(row => row[this.pkName]);
                 } else {
+                    this.debug(() => [
+                        `Inserting ${objs.length} row(s) for createManyReturning (ignoreConflicts: false)`,
+                    ]);
+
                     pks = await tx.insertMany(this.entity, insertRows);
                 }
 
                 if (pks.length === 0) return [];
 
-                const read = this.resolveRead(options);
+                this.debug(() => [
+                    `Reading back ${pks.length} inserted record(s) for createManyReturning:`,
+                    {
+                        pks,
+                        read,
+                    },
+                ]);
 
                 return read ? await this.readByPks(tx, pks, read) : await tx.find(this.entity, pks);
             });
@@ -501,8 +587,14 @@ export class VSRepoMikroOrmAdapter<
 
     async delete(where: VSRepoWhere<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
         return await this.withErrorMapping("delete", async () => {
+            const read = this.resolveRead(options);
+            const mikroWhere = this.parseWhere(where);
+
             return await this.runTransactional(options?.db, async tx => {
-                const entity = await this.findFirst(tx, where, { read: this.resolveRead(options) });
+                const entity = await this.findFirst(tx, mikroWhere, {
+                    operation: "delete",
+                    read,
+                });
 
                 if (!entity) {
                     throw this.notFound();
@@ -520,7 +612,11 @@ export class VSRepoMikroOrmAdapter<
         return await this.withErrorMapping("deleteMany", async () => {
             const em: Em = options?.db ?? this.em;
 
-            const result = await em.nativeDelete(this.entity, this.parseWhere(where));
+            const mikroWhere = this.parseWhere(where);
+
+            this.debug(() => ["Resolved args for deleteMany:", { where: mikroWhere }]);
+
+            const result = await em.nativeDelete(this.entity, mikroWhere);
 
             return { count: result };
         });
@@ -547,11 +643,22 @@ export class VSRepoMikroOrmAdapter<
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity[]> {
         return await this.withErrorMapping("deleteManyReturning", async () => {
+            const mikroWhere = this.parseWhere(where);
+            const findOptions = {
+                lockMode: this.manyReturningLockMode,
+                ...(this.resolveRead(options) as any),
+            };
+
             return await this.runTransactional(options?.db, async tx => {
-                const entities = await tx.find(this.entity, this.parseWhere(where), {
-                    lockMode: this.manyReturningLockMode,
-                    ...(this.resolveRead(options) as any),
-                });
+                this.debug(() => [
+                    `Resolved find args for deleteManyReturning (lockMode: ${this.manyReturningLockMode}):`,
+                    {
+                        where: mikroWhere,
+                        ...findOptions,
+                    },
+                ]);
+
+                const entities = await tx.find(this.entity, mikroWhere, findOptions);
 
                 for (const entity of entities) {
                     tx.remove(entity);
@@ -570,9 +677,14 @@ export class VSRepoMikroOrmAdapter<
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity> {
         return await this.withErrorMapping("update", async () => {
+            const read = this.resolveRead(options);
+            const mikroWhere = this.parseWhere(where);
+
             return await this.runTransactional(options?.db, async parent =>
-                this.writeThenRead(parent, options, async tx => {
-                    const entity = await this.findFirst(tx, where);
+                this.writeThenRead(parent, read, async tx => {
+                    this.debug(() => ["Resolved args for update:", { read, where: mikroWhere }]);
+
+                    const entity = await this.findFirst(tx, mikroWhere);
 
                     if (!entity) {
                         throw this.notFound();
@@ -596,7 +708,11 @@ export class VSRepoMikroOrmAdapter<
         return await this.withErrorMapping("updateMany", async () => {
             const em: Em = options?.db ?? this.em;
 
-            const result = await em.nativeUpdate(this.entity, this.parseWhere(where), obj as any);
+            const mikroWhere = this.parseWhere(where);
+
+            this.debug(() => ["Resolved args for updateMany:", { where: mikroWhere }]);
+
+            const result = await em.nativeUpdate(this.entity, mikroWhere, obj as any);
 
             return { count: result };
         });
@@ -625,23 +741,31 @@ export class VSRepoMikroOrmAdapter<
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity[]> {
         return await this.withErrorMapping("updateManyReturning", async () => {
+            const mikroWhere = this.parseWhere(where);
+            const findOptions = { lockMode: this.manyReturningLockMode, fields: [this.pkName] as any };
+            const read = this.resolveRead(options);
+
             return await this.runTransactional(options?.db, async tx => {
                 // O `nativeUpdate` não passa pelo identity map e a leitura final usa `refresh`, que sobrescreve os campos
                 // relidos. Persistir antes evita descartar em silêncio uma alteração que o usuário ainda não persistiu.
                 await tx.flush();
 
-                const entities = await tx.find(this.entity, this.parseWhere(where), {
-                    lockMode: this.manyReturningLockMode,
-                    fields: [this.pkName] as any,
-                });
+                this.debug(() => [
+                    `Resolved find args for updateManyReturning (lockMode: ${this.manyReturningLockMode}):`,
+                    {
+                        where: mikroWhere,
+                        read,
+                        ...findOptions,
+                    },
+                ]);
+
+                const entities = await tx.find(this.entity, mikroWhere, findOptions);
 
                 const pks = entities.map(_ => _[this.pkName]);
 
                 if (pks.length === 0) return [];
 
                 await tx.nativeUpdate(this.entity, pks, obj as any);
-
-                const read = this.resolveRead(options);
 
                 return read ? await this.readByPks(tx, pks, read) : await tx.find(this.entity, pks, { refresh: true });
             });
@@ -652,15 +776,23 @@ export class VSRepoMikroOrmAdapter<
         return await this.withErrorMapping("count", async () => {
             const em: Em = options?.db ?? this.em;
 
-            return await em.count(this.entity, this.parseWhere(where));
+            const mikroWhere = this.parseWhere(where);
+
+            this.debug(() => ["Resolved args for count:", { where: mikroWhere }]);
+
+            return await em.count(this.entity, mikroWhere);
         });
     }
 
     async exists(where?: VSRepoWhere<Entity>, options?: RestrictAdapterMethodOptions<Entity>): Promise<boolean> {
         return await this.withErrorMapping("exists", async () => {
             const em: Em = options?.db ?? this.em;
+            const mikroWhere = this.parseWhere(where);
 
-            const result = await this.findFirst(em, where, { read: { fields: [this.pkName] } });
+            const result = await this.findFirst(em, mikroWhere, {
+                operation: "exists",
+                read: { fields: [this.pkName] },
+            });
             return result !== null;
         });
     }
@@ -672,9 +804,14 @@ export class VSRepoMikroOrmAdapter<
         options?: SimpleAdapterMethodOptions<Entity>,
     ): Promise<Entity> {
         return await this.withErrorMapping("upsert", async () => {
+            const read = this.resolveRead(options);
+            const mikroWhere = this.parseWhere(where);
+
             return await this.runTransactional(options?.db, async parent =>
-                this.writeThenRead(parent, options, async tx => {
-                    const existing = await this.findFirst(tx, where);
+                this.writeThenRead(parent, read, async tx => {
+                    this.debug(() => ["Resolved args for upsert:", { read, where: mikroWhere }]);
+
+                    const existing = await this.findFirst(tx, mikroWhere);
 
                     const entity = existing
                         ? tx.assign(existing, update as any, { ignoreUndefined: true })
@@ -702,10 +839,26 @@ export class VSRepoMikroOrmAdapter<
         where: VSRepoWhere<Entity>,
         options: SimpleAdapterMethodOptions<Entity> | undefined,
     ): Promise<Entity> {
-        return await this.withErrorMapping(`${VSRepoMikroOrmAdapter.atomicOperationNames[operation]}One`, async () => {
+        const methodName = `${VSRepoMikroOrmAdapter.atomicOperationNames[operation]}One`;
+
+        return await this.withErrorMapping(methodName, async () => {
+            const read = this.resolveRead(options);
+            const mikroWhere = this.parseWhere(where);
+
             return await this.runTransactional(options?.db, async parent =>
-                this.writeThenRead(parent, options, async tx => {
-                    const entity = await this.findFirst(tx, where);
+                this.writeThenRead(parent, read, async tx => {
+                    this.debug(() => [
+                        `Resolved args for ${methodName}:`,
+                        {
+                            where: mikroWhere,
+                            field,
+                            operation,
+                            value,
+                            read,
+                        },
+                    ]);
+
+                    const entity = await this.findFirst(tx, mikroWhere);
 
                     if (!entity) {
                         throw this.notFound();
@@ -766,10 +919,15 @@ export class VSRepoMikroOrmAdapter<
         where: VSRepoWhere<Entity>,
         options: RestrictAdapterMethodOptions<Entity> | undefined,
     ): Promise<CountResult> {
-        return await this.withErrorMapping(`${VSRepoMikroOrmAdapter.atomicOperationNames[operation]}Many`, async () => {
-            const em: Em = options?.db ?? this.em;
+        const methodName = `${VSRepoMikroOrmAdapter.atomicOperationNames[operation]}Many`;
 
-            const result = await em.nativeUpdate(this.entity, this.parseWhere(where), {
+        return await this.withErrorMapping(methodName, async () => {
+            const em: Em = options?.db ?? this.em;
+            const mikroWhere = this.parseWhere(where);
+
+            this.debug(() => [`Resolved args for ${methodName}:`, { where: mikroWhere, field, operation, value }]);
+
+            const result = await em.nativeUpdate(this.entity, mikroWhere, {
                 [field]: raw(`${this.getQuotedColumnName(field)} ${operation} ?`, [value]),
             } as any);
 
@@ -819,13 +977,18 @@ export class VSRepoMikroOrmAdapter<
         where: VSRepoWhere<Entity> | undefined,
         options: RestrictAdapterMethodOptions<Entity> | undefined,
     ): Promise<number | null> {
-        return await this.withErrorMapping(VSRepoMikroOrmAdapter.aggregateOperationNames[operation], async () => {
+        const methodName = VSRepoMikroOrmAdapter.aggregateOperationNames[operation];
+
+        return await this.withErrorMapping(methodName, async () => {
             const em: Em = options?.db ?? this.em;
+            const mikroWhere = this.parseWhere(where);
+
+            this.debug(() => [`Resolved args for ${methodName}:`, { where: mikroWhere, field, operation }]);
 
             const result = await em
                 .createQueryBuilder(this.entity)
                 .select(raw(`${operation}(${this.getQuotedColumnName(field)}) as aggregated`))
-                .where(this.parseWhere(where))
+                .where(mikroWhere)
                 .execute<{ aggregated: unknown }>("get");
 
             return result.aggregated != null ? Number(result.aggregated) : null;

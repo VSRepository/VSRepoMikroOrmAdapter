@@ -1,4 +1,5 @@
 import { EntityName, LockMode } from "@mikro-orm/sql";
+import type { VSLogLevel } from "vsrepo";
 import { MikroOrmProvider } from "./mikro-orm-provider.type.js";
 
 /**
@@ -56,6 +57,14 @@ export interface MikroOrmConfig<T> {
      * @default LockMode.PESSIMISTIC_WRITE
      */
     manyReturningLockMode?: MikroOrmLockMode;
+
+    /**
+     * Minimum log level for the adapter's internal `VSLogger`. Falls back to the global config
+     * (`setGlobalConfig`) when omitted.
+     *
+     * @default VSLogLevel.WARN
+     */
+    logLevel?: VSLogLevel;
 }
 
 /**
@@ -114,4 +123,12 @@ export interface MikroOrmGlobalConfig {
      * @default LockMode.PESSIMISTIC_WRITE
      */
     manyReturningLockMode?: MikroOrmLockMode;
+
+    /**
+     * Default minimum log level for each adapter's internal `VSLogger`. An adapter-level `logLevel` overrides
+     * this value.
+     *
+     * @default VSLogLevel.WARN
+     */
+    logLevel?: VSLogLevel;
 }

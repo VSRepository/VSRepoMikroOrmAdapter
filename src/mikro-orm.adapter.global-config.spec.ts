@@ -1,5 +1,5 @@
 import { EntityManager, EntitySchema, LockMode, MikroORM } from "@mikro-orm/sqlite";
-import { AdapterErrorCode } from "vsrepo";
+import { AdapterErrorCode, VSLogLevel } from "vsrepo";
 import { VSRepoMikroOrmAdapter } from "./mikro-orm.adapter.js";
 
 class Book {
@@ -119,6 +119,49 @@ describe("MikroOrmGlobalConfig", () => {
             expect(await lockModeUsedBy(repo({ manyReturningLockMode: LockMode.PESSIMISTIC_WRITE_OR_FAIL }))).toBe(
                 LockMode.PESSIMISTIC_WRITE_OR_FAIL,
             );
+        });
+    });
+
+    describe("logLevel", () => {
+        const levelOf = (adapter: VSRepoMikroOrmAdapter<Book>): VSLogLevel => (adapter as any).logger.getLogLevel();
+
+        it("should default to WARN", () => {
+            expect(levelOf(repo())).toBe(VSLogLevel.WARN);
+        });
+
+        it("should be used when the adapter config doesn't set it", () => {
+            vi.spyOn(console, "log").mockImplementation(() => {});
+            VSRepoMikroOrmAdapter.setGlobalConfig({ logLevel: VSLogLevel.DEBUG });
+
+            expect(levelOf(repo())).toBe(VSLogLevel.DEBUG);
+        });
+
+        it("should be overridden by the adapter config", () => {
+            VSRepoMikroOrmAdapter.setGlobalConfig({ logLevel: VSLogLevel.DEBUG });
+
+            expect(levelOf(repo({ logLevel: VSLogLevel.NONE }))).toBe(VSLogLevel.NONE);
+        });
+
+        it("should log the initialization at INFO and the resolved operations at DEBUG", async () => {
+            const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+            const adapter = repo({ logLevel: VSLogLevel.DEBUG });
+            await adapter.query("select 1");
+
+            const output = log.mock.calls.map(call => String(call[0]));
+
+            expect(output.some(line => line.includes("[INFO]") && line.includes("initialized for entity 'Book'"))).toBe(
+                true,
+            );
+            expect(output.some(line => line.includes("[DEBUG]") && line.includes("Running raw query:"))).toBe(true);
+        });
+
+        it("should not log anything with NONE", async () => {
+            const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+            await repo({ logLevel: VSLogLevel.NONE }).query("select 1");
+
+            expect(log).not.toHaveBeenCalled();
         });
     });
 
