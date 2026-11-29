@@ -1,0 +1,383 @@
+<div align="center">
+  <img src="https://res.cloudinary.com/ddbfifdxd/image/upload/w_200,q_auto,f_auto/v1786386427/VS_logo_TextoAbaixo_yev4tq.png" alt="VSRepository Logo" width="200"/>
+
+  <p style="margin-top: 12px;">
+    <img src="https://img.shields.io/npm/v/@vsrepo/mikro-orm-adapter?style=flat-square" alt="npm version"/>
+    <img src="https://img.shields.io/npm/l/@vsrepo/mikro-orm-adapter?style=flat-square" alt="npm license"/>
+    <img src="https://img.shields.io/npm/dt/@vsrepo/mikro-orm-adapter?style=flat-square" alt="npm downloads"/>
+    <img src="https://img.shields.io/badge/inspired%20by-Spring%20Data%20JPA-E6DB33F?style=flat-square" alt="inspired by Spring Data JPA"/>
+  </p>
+</div>
+
+# VSRepoMikroOrmAdapter
+
+🇺🇸 [Read in English](./README.md)
+
+> 🚧 **Em desenvolvimento.** Esta é a versão inicial do `@vsrepo/mikro-orm-adapter`, feita para o [VSRepository v3](https://github.com/VSRepository/VSRepository), que também está em desenvolvimento. A API ainda pode mudar.
+
+Implementação de `VSRepoAdapter` para o [VSRepository v3](https://github.com/VSRepository/VSRepository) usando o [Mikro ORM 7](https://mikro-orm.io/) (drivers SQL). Traduz toda operação do `VSRepository` em chamadas do Mikro ORM (`EntityManager`, queries nativas e query builder), resolvendo `VSRepoWhere`, `Ordering`, `Pagination`, `select`, `relations` e `relationsOptions` através de parsers dedicados, mapeando os erros do Mikro ORM e dos drivers para `VSRepoAdapterError` e exportando helpers para mesclar campos `Collection`/`Reference`.
+
+---
+
+## Sumário
+
+- [Instalação](#instalação)
+- [Uso básico](#uso-básico)
+- [Config do construtor](#config-do-construtor)
+- [Config global](#config-global)
+- [Leitura](#leitura)
+    - [`where`](#where)
+    - [`select` e `relations`](#select-e-relations)
+    - [`relationsOptions`](#relationsoptions)
+    - [Ordenação e paginação](#ordenação-e-paginação)
+- [Escrita](#escrita)
+    - [Como cada método de escrita funciona](#como-cada-método-de-escrita-funciona)
+    - [Mesclando campos `Collection` e `Reference`](#mesclando-campos-collection-e-reference)
+- [Métodos atômicos e de agregação](#métodos-atômicos-e-de-agregação)
+- [Limitações por provider](#limitações-por-provider)
+- [Transações](#transações)
+    - [Iniciando uma transação sem uma instância do adapter (`execInTransaction`)](#iniciando-uma-transação-sem-uma-instância-do-adapter-execintransaction)
+    - [Locks no `updateManyReturning` e no `deleteManyReturning`](#locks-no-updatemanyreturning-e-no-deletemanyreturning)
+- [Erros](#erros)
+- [Logging](#logging)
+- [Requisitos](#requisitos)
+
+---
+
+## Instalação
+
+```bash
+npm install vsrepo@dev @mikro-orm/core @mikro-orm/postgresql @vsrepo/mikro-orm-adapter
+```
+
+Troque `@mikro-orm/postgresql` pelo driver do seu banco. O adapter tem o `@mikro-orm/sql` como peer dependency, que todo driver SQL já traz. Enquanto o VSRepository v3 está em desenvolvimento, instale o `vsrepo` com a tag `dev`.
+
+## Uso básico
+
+```typescript
+import { VSRepository, VSLogLevel } from "vsrepo";
+import { MikroOrmAdapter, MikroOrmTypes } from "@vsrepo/mikro-orm-adapter";
+import { orm } from "./orm";
+import { User } from "./user.entity";
+
+class UserRepository extends VSRepository<User, number, MikroOrmTypes> {
+    constructor() {
+        super({
+            adapter: new MikroOrmAdapter(orm.em, {
+                entity: User,
+                logLevel: VSLogLevel.WARN,
+            }),
+        });
+    }
+}
+
+const userRepository = new UserRepository();
+
+const user = await userRepository.get(1, { relations: { posts: true } }); // pela chave primária
+```
+
+- `MikroOrmAdapter` é um alias de `VSRepoMikroOrmAdapter`.
+- A chave primária é lida do metadata da entidade, então não existe a opção `pkName`.
+- O adapter resolve `em.getContext()` a cada chamada, então com um `RequestContext` (ou qualquer contexto montado com `em.fork()` num `AsyncLocalStorage`) cada chamada usa o EntityManager da requisição atual. Um `db` passado nas `options` de um método sempre tem prioridade (veja [Transações](#transações)).
+- `MikroOrmTypes<Em>` amarra os tipos de retorno de `getDbClient()`/`transaction()` do `VSRepository` ao seu `SqlEntityManager` (por padrão, o `SqlEntityManager` do Mikro ORM). Passe o do seu driver para ter a API específica dele: `MikroOrmTypes<PostgreSqlEntityManager>`.
+
+## Config do construtor
+
+```typescript
+new MikroOrmAdapter(em, {
+    entity: User, // obrigatório — a classe, o nome ou o schema da entidade tratada pelo adapter
+    provider: "postgresql", // opcional — detectado pela plataforma do EntityManager quando omitido
+    escapeLikeWildcards: false, // opcional — padrão: false
+    manyReturningLockMode: LockMode.PESSIMISTIC_WRITE, // opcional — padrão: PESSIMISTIC_WRITE
+    logLevel: VSLogLevel.WARN, // opcional — padrão: VSLogLevel.WARN
+});
+```
+
+Na construção, o adapter lê o metadata da entidade e resolve o provider do banco:
+
+- uma `entity` que o Mikro ORM não conhece (não descoberta) lança o próprio `MetadataError` do Mikro ORM;
+- o provider vem de `provider` quando informado; caso contrário é detectado pela plataforma do `EntityManager` (`postgresql`, `mysql`, `sqlite`, `mssql` ou `oracledb`, incluindo MariaDB, libSQL, SQL.js e PGlite). Se a plataforma não for reconhecida (ex.: uma plataforma customizada), a construção lança `NOT_SUPPORTED` — informe `provider` explicitamente nesse caso;
+- um `provider` inválido lança `INVALID_ADAPTER_CONFIG`.
+
+| Opção                   | O que faz                                                                                                                                                                                                                                                                                                 |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `escapeLikeWildcards`   | Escapa `%`, `_` e `\` no valor de `contains`, `startsWith` e `endsWith`, para que sejam comparados literalmente (`contains: "100%"` só acha textos com o caractere `%`). O `like` nunca é escapado; para ele, use o helper exportado `escapeLikePattern`. Veja as [limitações](#limitações-por-provider). |
+| `manyReturningLockMode` | Lock mode da query que seleciona as linhas no `updateManyReturning` e no `deleteManyReturning`. Veja [Locks](#locks-no-updatemanyreturning-e-no-deletemanyreturning). `LockMode.OPTIMISTIC` não é aceito.                                                                                                 |
+| `logLevel`              | Nível mínimo de log do `VSLogger` do adapter. Veja [Logging](#logging).                                                                                                                                                                                                                                   |
+
+## Config global
+
+`provider`, `escapeLikeWildcards`, `manyReturningLockMode` e `logLevel` podem ser definidos uma vez para todos os adapters, através do `setGlobalConfig` estático:
+
+```typescript
+import { LockMode } from "@mikro-orm/core";
+import { VSLogLevel } from "vsrepo";
+import { MikroOrmAdapter } from "@vsrepo/mikro-orm-adapter";
+
+MikroOrmAdapter.setGlobalConfig({ logLevel: VSLogLevel.INFO, manyReturningLockMode: LockMode.NONE });
+```
+
+- Só afeta adapters criados **depois** da chamada, então chame antes de instanciar seus repositórios.
+- Cada chamada **substitui** a config global anterior.
+- Um valor definido na config do próprio adapter sempre vence o global.
+
+## Leitura
+
+### `where`
+
+O adapter traduz o `VSRepoWhere` em um filtro do Mikro ORM. Todos os operadores do `vsrepo` são suportados: `equals`, `not`, `in`, `notIn`, `gt`, `gte`, `lt`, `lte`, `between`, `contains`, `startsWith`, `endsWith`, `like` e `ignoreCase`, além dos filtros de relação `_some`, `_every`, `_none`, `_with` e `_without`.
+
+```typescript
+await userRepository.findMany({
+    name: { startsWith: "ma", ignoreCase: true },
+    posts: { _some: { published: true } },
+});
+```
+
+- `ignoreCase` é implementado com `lower(coluna) like lower(?)`, então funciona em qualquer banco.
+
+### `select` e `relations`
+
+O `select` vira o `fields` do Mikro ORM, e o `relations` vira `populate`:
+
+```typescript
+const user = await userRepository.get(1, {
+    relations: { posts: { comments: true } }, // carrega posts e, dentro deles, comments
+});
+
+const names = await userRepository.findMany({}, { select: { id: true, name: true, posts: { title: true } } });
+```
+
+- Quando o `select` é informado, o `relations` é ignorado.
+- Uma relation com `true` no `select` traz todos os campos escalares dela, e com um `select` aninhado só os selecionados.
+- O Mikro ORM sempre traz a chave primária, mesmo que ela não seja selecionada.
+
+### `relationsOptions`
+
+O `relations` (ou `select`) decide **quais** relations são carregadas; o `relationsOptions` decide **quais registros** delas voltam. Cada chave é uma relation e aceita `where`, `order` e `pagination` (os dois últimos só em relations to-many), além de um `relationsOptions` aninhado:
+
+```typescript
+const user = await userRepository.get(1, {
+    relations: { posts: { comments: true } },
+    relationsOptions: {
+        posts: {
+            where: { published: true },
+            order: { createdAt: "desc" },
+            pagination: { limit: 10 },
+            relationsOptions: { comments: { pagination: { limit: 5 } } },
+        },
+    },
+});
+```
+
+| `relationsOptions`          | Mikro ORM                                                                |
+| --------------------------- | ------------------------------------------------------------------------ |
+| `where`                     | `populateFilter` (mesmos operadores do `where` principal)                |
+| `order`                     | `populateOrderBy`                                                        |
+| `pagination`                | `populateHints`, aplicado **por registro pai**                           |
+| `relationsOptions` aninhado | as mesmas opções no caminho da relation aninhada (ex.: `posts.comments`) |
+
+O que vale saber:
+
+- O `where` filtra os registros **carregados**, não os pais: todo pai continua voltando, só com os registros relacionados que casam. Para filtrar os pais pelas relations deles, use `_some`/`_every`/`_none` no `where` principal.
+- Quando alguma relation tem `where`, as relations são carregadas com a estratégia `select-in`: com `JOIN` (o padrão do Mikro ORM para to-one), o filtro dividiria o `JOIN` do `where` principal e deixaria de fora registros que ele selecionou.
+- As options de uma relation que não está sendo carregada são ignoradas: o `relationsOptions` configura uma relation, não a carrega.
+
+### Ordenação e paginação
+
+`order` e `pagination` (`limit`/`offset`) são traduzidos para `orderBy`, `limit` e `offset`. SQLite e MySQL/MariaDB não aceitam `OFFSET` sem `LIMIT`, então o adapter adiciona um `limit` sem limite prático nesses bancos quando só o `offset` é informado.
+
+## Escrita
+
+### Como cada método de escrita funciona
+
+| Método                                               | Como escreve                                                                                                                                                                                                                                           |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `create` / `save` / `saveMany` / `update` / `upsert` | Pela Unit of Work: `em.create` ou `em.assign` seguido de `flush`, numa transação. Os dados aninhados de relations seguem as regras do próprio Mikro ORM (cascade, tratamento de `Collection`/`Reference`). Valores `undefined` são ignorados no update |
+| `delete` / `deleteManyReturning`                     | Pela Unit of Work (`remove` + `flush`), então cascades, orphan removal e hooks de ciclo de vida rodam                                                                                                                                                  |
+| `createMany` / `createManyReturning`                 | `INSERT` nativo (query builder / `insertMany`): sem Unit of Work, sem hooks, sem cascade. Só colunas e chaves estrangeiras, não objetos aninhados                                                                                                      |
+| `updateMany` / `deleteMany`                          | `UPDATE`/`DELETE` nativo nas linhas que casam com o `where`: sem Unit of Work, sem hooks, sem cascade                                                                                                                                                  |
+| `updateManyReturning`                                | Seleciona as chaves primárias (com o [lock mode](#locks-no-updatemanyreturning-e-no-deletemanyreturning)), roda um `UPDATE` nativo nelas e relê os registros                                                                                           |
+
+Outras coisas que vale saber:
+
+- O `save` procura o registro pela chave primária: se existe, é atualizado, senão é criado. O `upsert(where, create, update)` acha o registro pelo `where` e depois atualiza ou cria pela Unit of Work — **não** é um `INSERT ... ON CONFLICT` nativo, então um insert concorrente entre os dois passos ainda pode falhar com violação de unicidade.
+- No update, `undefined` é ignorado; para limpar uma coluna nullable, envie `null`.
+- `createManyReturning` e `updateManyReturning` não garantem que os registros retornados sigam a ordem da entrada.
+
+### Mesclando campos `Collection` e `Reference`
+
+O `VSRepository.merge()`/`combine()` não sabe construir `Collection`, `Reference` nem entidades do Mikro ORM, então para um campo desses tipos ele só aceita `strategy: "custom"` com um `customFn`. O adapter exporta fábricas de `customFn` prontas:
+
+```typescript
+import { mergeCollection, mergeReference, replaceScalarReference } from "@vsrepo/mikro-orm-adapter";
+
+const merged = await bookRepository.merge(
+    { id: 1 },
+    { tags: [{ id: 1, name: "A" }, { id: 3 }, { name: "new" }], author: { name: "Ann 2" } },
+    {
+        relations: { tags: true, author: true },
+        mergeConfig: {
+            fields: {
+                tags: { strategy: "custom", customFn: mergeCollection({ pk: "id" }) },
+                author: { strategy: "custom", customFn: mergeReference() },
+            },
+        },
+    },
+);
+
+await bookRepository.save(merged);
+```
+
+Elas são genéricas no tipo do campo, que o TypeScript infere pelo lugar onde você as usa.
+
+| Helper                                          | Para                            | O que faz                                                                                                                                                                                                                                                                 |
+| ----------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mergeCollection({ pk, mergeItem?, create? })`  | `Collection`                    | Como o `"to-many"`: itens casados por `pk` são mesclados (`mergeItem`, ou sobrescrevendo os campos definidos), os que só existem na coleção são mantidos e os novos são adicionados. A coleção precisa estar carregada (peça-a em `relations`), senão lança um erro claro |
+| `concatCollection({ deduplicateBy?, create? })` | `Collection`                    | Como o `"concat"`: adiciona os itens do source, sem remover nenhum. Com `deduplicateBy`, itens cujo valor já existe nos itens **carregados** são ignorados. Não exige que a coleção esteja carregada                                                                      |
+| `replaceCollection({ create? })`                | `Collection`                    | Troca todos os itens pelos do source (`Collection.set`)                                                                                                                                                                                                                   |
+| `mergeReference({ mergeEntity?, create? })`     | `Ref<Entity>`                   | Como o `"to-one"`: uma `Reference` ou uma entidade como source substitui a referência; um parcial da mesma entidade (mesma chave primária, ou sem ela) é mesclado na entidade referenciada; um parcial de outra vira uma nova referência                                  |
+| `replaceReference({ create? })`                 | `Ref<Entity>`                   | Troca a referência pelo source (uma `Reference`, uma entidade ou um parcial). Um source só com a chave primária da entidade atual mantém a referência atual                                                                                                               |
+| `replaceScalarReference()`                      | `ScalarRef<V>` (`lazy` + `ref`) | Grava o valor do source no wrapper existente, em vez de sobrescrever o wrapper pelo valor cru, o que perderia o carregamento sob demanda                                                                                                                                  |
+
+Como os helpers transformam um objeto comum em entidade (quando não há match):
+
+- um objeto com **só a chave primária** vira uma referência a um registro que já existe (`em.getReference`);
+- qualquer outro objeto vira uma entidade **nova** (`em.create`), inserida no próximo `flush`;
+- uma instância de entidade é usada como está;
+- passe a opção `create` para mudar isso, ex.: `create: data => em.getReference(Tag, data.id)`, ou quando o `EntityManager` não puder ser encontrado a partir da entidade que guarda o campo.
+
+A coleção (ou referência) é alterada no lugar e devolvida, então o próximo `flush` persiste só a diferença. O merge em si não persiste nada.
+
+## Métodos atômicos e de agregação
+
+O adapter implementa os 12 métodos abstratos para os quais `increment`/`decrement`/`multiply`/`divide`, as versões `*Many` deles, e `sum`/`average`/`min`/`max` do `VSRepository` delegam.
+
+- `incrementOne`/`decrementOne`/`multiplyOne`/`divideOne` escrevem uma expressão SQL (`coluna = coluna + ?`), então a operação é avaliada **no servidor** contra o valor _atual_ da linha, não como um fetch-then-save no cliente.
+- `incrementMany`/`decrementMany`/`multiplyMany`/`divideMany` aplicam a mesma expressão em **todo** registro que casa com o `where`, num `UPDATE` nativo, e retornam um `{ count }`.
+- `sum`/`average`/`min`/`max` rodam uma query de agregação nos registros que casam com um `where` opcional. Retornam `number | null` — `null` num conjunto vazio, como no SQL.
+- O campo precisa mapear para uma única coluna, senão lançam `NOT_SUPPORTED`; um campo desconhecido lança `FIELD_NOT_FOUND`.
+
+```typescript
+await productRepository.increment("stock", 10, { id: productId });
+await accountRepository.decrement("balance", 50, { id: accountId });
+
+const total = await productRepository.sum("price"); // number | null
+const avgPrice = await productRepository.average("price", { active: true });
+```
+
+## Limitações por provider
+
+O adapter é coberto por testes de integração em PostgreSQL, PGlite, MySQL, MariaDB, SQLite, libSQL, SQL.js, SQL Server e Oracle.
+
+| Recurso                                                         | Funciona em                                | Não funciona em                                                                                                                                                                   |
+| --------------------------------------------------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ignoreConflicts: true` no `createMany`                         | PostgreSQL, família SQLite, MySQL, MariaDB | SQL Server, Oracle — não existe `ON CONFLICT`/`INSERT IGNORE` neles                                                                                                               |
+| `ignoreConflicts: true` no `createManyReturning`                | PostgreSQL, família SQLite                 | MySQL, MariaDB e SQL Server lançam `NOT_SUPPORTED` antes de tocar no banco (sem `RETURNING`, não dá para distinguir as linhas inseridas); o Oracle não tem um comando equivalente |
+| `escapeLikeWildcards`                                           | PostgreSQL, MySQL, MariaDB                 | Família SQLite, SQL Server, Oracle — o escape usa `\`, e o Mikro ORM não tem a cláusula `ESCAPE`                                                                                  |
+| Locks `PESSIMISTIC_PARTIAL_WRITE` e `PESSIMISTIC_WRITE_OR_FAIL` | PostgreSQL, PGlite, MySQL, MariaDB         | SQL Server, Oracle. O SQLite ignora qualquer lock                                                                                                                                 |
+| `timeoutMs` em transações                                       | todos os bancos, menos o Oracle            | Oracle — o driver dele não respeita o `AbortSignal` que o Mikro ORM usa                                                                                                           |
+
+Sensibilidade à *case* do `like`, `contains`, `startsWith` e `endsWith` (sem `ignoreCase`): **não** diferencia maiúsculas e minúsculas no SQLite, MySQL, MariaDB e SQL Server com as collations padrão; diferencia no PostgreSQL e no Oracle. Use `ignoreCase: true` para ignorar a caixa em qualquer banco.
+
+Níveis de isolamento aceitos pelo `runInTransaction`:
+
+| Banco                  | `isolationLevel`                                                        |
+| ---------------------- | ----------------------------------------------------------------------- |
+| PostgreSQL             | `ReadCommitted`, `ReadUncommitted`, `RepeatableRead`, `Serializable`    |
+| PGlite                 | `ReadCommitted`, `RepeatableRead`, `Serializable`                       |
+| MySQL, MariaDB         | `ReadCommitted`, `ReadUncommitted`, `RepeatableRead`, `Serializable`    |
+| SQL Server             | os mesmos quatro (`Snapshot` exige `ALLOW_SNAPSHOT_ISOLATION` no banco) |
+| Oracle                 | `ReadCommitted`, `Serializable`                                         |
+| SQLite, libSQL, SQL.js | nenhum (um nível de isolamento não é aceito)                            |
+
+No Oracle, um `INSERT` em lote montado pelo Mikro ORM só mantém as colunas da primeira linha, então `createMany`/`createManyReturning` completam as chaves que faltam nas outras linhas com `DEFAULT` para não perder dados em silêncio.
+
+## Transações
+
+**Todo** método aceita `options.db` (um `EntityManager`) e roda a operação nele, em vez de no do adapter — a diferença está em **como** cada um o trata:
+
+- Os métodos que rodam uma única query rodam direto em `options?.db`: entregue a eles um `EntityManager` de transação e a chamada participa dessa transação.
+- Os métodos que escrevem pela Unit of Work ou precisam de mais de uma operação (`save`, `saveMany`, `create`, `update`, `upsert`, `delete`, `updateManyReturning`, `deleteManyReturning`, `createManyReturning`, os atômicos `*One`) passam pelo `runTransactional`: se `options.db` (ou o `EntityManager` do adapter) já está numa transação, ela é reaproveitada; senão, uma nova é aberta e confirmada no final.
+
+```typescript
+import { VSRepoIsolationLevel } from "vsrepo";
+
+await userRepository.transaction(
+    async tx => {
+        // Toda chamada feita com `{ db: tx }` dentro deste callback compartilha a mesma transação.
+        await userRepository.save(user, { db: tx });
+        await userRepository.save(otherUsers, { db: tx }); // um array salva vários registros
+    },
+    { isolationLevel: VSRepoIsolationLevel.SERIALIZABLE, timeoutMs: 5000 },
+);
+```
+
+O `timeoutMs` aborta a transação por um `AbortSignal` e aparece como um erro `TIMEOUT`.
+
+### Iniciando uma transação sem uma instância do adapter (`execInTransaction`)
+
+O `runInTransaction` (e o `repository.transaction`) é um método de instância — ele sempre abre a transação no `EntityManager` com que o adapter foi criado. Quando você não tem uma instância de adapter/repositório à mão, use o `execInTransaction` **estático**, que recebe o `EntityManager` explicitamente:
+
+```typescript
+import { MikroOrmAdapter } from "@vsrepo/mikro-orm-adapter";
+import { VSRepoIsolationLevel } from "vsrepo";
+import { orm } from "./orm";
+
+await MikroOrmAdapter.execInTransaction(
+    orm.em,
+    async tx => {
+        const user = await userRepository.create({ name: "Maria" }, { db: tx });
+        await auditLogRepository.create({ action: "user.create", userId: user.id }, { db: tx });
+    },
+    { isolationLevel: VSRepoIsolationLevel.SERIALIZABLE, timeoutMs: 5000 },
+);
+```
+
+### Locks no `updateManyReturning` e no `deleteManyReturning`
+
+Os dois métodos primeiro selecionam os registros que serão atualizados/deletados, dentro de uma transação, e depois agem **nesses mesmos registros pela chave primária** — então uma linha inserida depois da seleção nunca é tocada por engano. O `manyReturningLockMode` decide como essa primeira query trava as linhas:
+
+- `LockMode.PESSIMISTIC_WRITE` (padrão): trava as linhas selecionadas (`FOR UPDATE`), então outras transações não conseguem alterá-las nem removê-las até o fim da transação.
+- `LockMode.PESSIMISTIC_WRITE_OR_FAIL`: como o anterior, mas falha na hora se alguma linha já estiver travada.
+- `LockMode.PESSIMISTIC_PARTIAL_WRITE`: como o anterior, mas pula as linhas que já estão travadas, que então não são atualizadas/deletadas.
+- `LockMode.NONE`: não trava. Uma linha alterada ou removida por outra transação entre a seleção e o update/delete ainda pode ser atualizada/deletada, ou faltar no resultado.
+
+Bancos sem lock de linha (ex.: SQLite) ignoram o lock. Para garantir que não há problemas de concorrência sem locks, rode o método dentro de um `repository.transaction()` com um nível de isolamento maior e passe `{ db: tx }`.
+
+## Erros
+
+Os erros lançados pelo Mikro ORM e pelos drivers são convertidos em `VSRepoAdapterError`, com um `AdapterErrorCode` estável que não depende do ORM nem do banco. O erro original fica em `originalError`.
+
+| Erro do Mikro ORM / driver                                      | `AdapterErrorCode`                                                         |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `UniqueConstraintViolationException`                            | `UNIQUE_CONSTRAINT_VIOLATION`                                              |
+| `ForeignKeyConstraintViolationException`                        | `FOREIGN_KEY_VIOLATION`                                                    |
+| `NotNullConstraintViolationException`                           | `NOT_NULL_VIOLATION`                                                       |
+| `CheckConstraintViolationException`                             | `CHECK_VIOLATION`                                                          |
+| `RowLevelSecurityViolationException`                            | `ROW_NOT_ALLOWED`                                                          |
+| outras `ConstraintViolationException`                           | `CONSTRAINT_VIOLATION`                                                     |
+| `DeadlockException` / `LockWaitTimeoutException`                | `DEADLOCK` / `LOCK_TIMEOUT`                                                |
+| `InvalidFieldNameException` / `DatabaseObjectNotFoundException` | `TABLE_OR_COLUMN_NOT_FOUND`                                                |
+| `SyntaxErrorException` e outros erros de query inválida         | `INVALID_QUERY`                                                            |
+| `ConnectionException` / `ReadOnlyException`                     | `CONNECTION_FAILED` / `ACCESS_DENIED`                                      |
+| `OptimisticLockError`                                           | `TRANSACTION_CONFLICT`                                                     |
+| `NotFoundError`                                                 | `NOT_FOUND`                                                                |
+| `MetadataError`                                                 | `MODEL_NOT_FOUND`                                                          |
+| `TransactionStateError`                                         | `TRANSACTION_ALREADY_STARTED` / `TRANSACTION_NOT_STARTED` / `INVALID_DATA` |
+| outras `ValidationError`                                        | `FIELD_NOT_FOUND`, `INVALID_QUERY` ou `INVALID_DATA`, conforme a causa     |
+| `timeoutMs` da transação estourado                              | `TIMEOUT`                                                                  |
+| qualquer outro erro de driver                                   | `UNKNOWN`                                                                  |
+
+Erros que não vêm do Mikro ORM (como um `UnauthorizedException` lançado pelo seu código dentro de uma transação) são devolvidos intactos, e um `VSRepoAdapterError` nunca é embrulhado duas vezes.
+
+## Logging
+
+O adapter usa o `VSLogger` (do `vsrepo`) internamente. Defina o `logLevel` para controlar a verbosidade; o padrão é `VSLogLevel.WARN`.
+
+## Requisitos
+
+- `vsrepo` ^3.0.0-dev.8
+- `@mikro-orm/sql` ^7.2.12 (e um driver, como o `@mikro-orm/postgresql`)
+- Node.js `>=22`
+- Um banco PostgreSQL, MySQL, MariaDB, SQLite, SQL Server ou Oracle
