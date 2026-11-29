@@ -143,9 +143,7 @@ jobs:
         name: Integration (SQL Server)
         runs-on: ubuntu-latest
         timeout-minutes: 20
-        # TODO: this job has never run against a real SQL Server yet. Remove `continue-on-error` once it has been
-        # green a couple of times (adjusting `test/mssql/mssql.spec.ts` if needed), so that it becomes a blocking check.
-        continue-on-error: true
+        continue-on-error: false
 
         services:
             sqlserver:
@@ -197,9 +195,7 @@ jobs:
         name: Integration (Oracle)
         runs-on: ubuntu-latest
         timeout-minutes: 20
-        # TODO: this job has never run against a real Oracle Database yet. Remove `continue-on-error` once it has been
-        # green a couple of times (adjusting `test/oracledb/oracledb.spec.ts` if needed).
-        continue-on-error: true
+        continue-on-error: false
 
         services:
             oracle:
