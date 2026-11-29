@@ -309,6 +309,41 @@ describe("methods that receive a where", () => {
     });
 });
 
+describe("options.db in the write methods", () => {
+    it("should run save on the given EntityManager instead of the adapter's", async () => {
+        const main = orm.em.fork();
+        const other = orm.em.fork();
+        const adapter = new VSRepoMikroOrmAdapter<Book>(main, { entity: Book });
+
+        const created = await adapter.save({ title: "New", pages: 1 }, { db: other });
+
+        expect(other.getUnitOfWork().getById(Book, [created.id])).toBe(created);
+        expect(main.getUnitOfWork().getById(Book, [created.id])).toBeUndefined();
+
+        const existing = await other.findOneOrFail(Book, { title: "Gamma" });
+        const updated = await adapter.save({ id: existing.id, pages: 51 }, { db: other });
+
+        expect(updated).toBe(existing);
+        expect(updated.pages).toBe(51);
+    });
+
+    it("should roll back save, saveMany and create together with the given transaction", async () => {
+        const adapter = bookRepo();
+
+        await expect(
+            orm.em.fork().transactional(async tx => {
+                await adapter.save({ title: "Rolled save", pages: 1 }, { db: tx });
+                await adapter.saveMany([{ title: "Rolled saveMany", pages: 1 }], { db: tx });
+                await adapter.create({ title: "Rolled create", pages: 1 }, { db: tx });
+
+                throw new Error("rollback");
+            }),
+        ).rejects.toThrow("rollback");
+
+        expect(await bookRepo().count({ title: { startsWith: "Rolled" } })).toBe(0);
+    });
+});
+
 describe("lock mode of updateManyReturning and deleteManyReturning", () => {
     const lockedFinds = (spy: { mock: { calls: any[][] } }) =>
         spy.mock.calls.filter(call => call[2]?.lockMode !== undefined);
