@@ -72,14 +72,14 @@ export class VSRepoMikroOrmAdapter<
         );
         this.logger = new VSLogger(
             config.logLevel ?? VSRepoMikroOrmAdapter.globalConfig.logLevel ?? VSLogLevel.WARN,
-            this.constructor.name + "Logger",
+            `<${this.entityMetadata.className}>` + this.constructor.name + "Logger",
         );
 
         // SQLite e MySQL/MariaDB não aceitam `OFFSET` sem `LIMIT`; os demais (PostgreSQL, SQL Server, Oracle) aceitam.
         this.supportsStandaloneOffset = this.provider !== "sqlite" && this.provider !== "mysql";
 
         this.logger.logInfo(
-            `${this.constructor.name} initialized for entity '${this.entityMetadata.className}' (pkName: '${this.pkName}', provider: '${this.provider}')`,
+            `${this.constructor.name} initialized (pkName: '${this.pkName}', provider: '${this.provider}')`,
         );
     }
 
