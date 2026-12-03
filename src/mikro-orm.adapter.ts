@@ -1,6 +1,5 @@
 import {
     AdapterErrorCode,
-    AdapterMethodOptions,
     AdapterQueryOptions,
     CountResult,
     DeepPartial,
@@ -29,6 +28,12 @@ import { parseMikroOrmOrderBy } from "./parsers/order-by.parser.js";
 import { parseMikroOrmPagination } from "./parsers/pagination.parser.js";
 import { MikroOrmReadOptions, ReadInput, resolveMikroOrmReadOptions } from "./resolvers/read-options.resolver.js";
 import { EntityMetadata, EntityName, EntityProperty, LockMode, raw, SqlEntityManager } from "@mikro-orm/sql";
+import {
+    MikroOrmMethodOptions,
+    MikroOrmQueryOptions,
+    RestrictMikroOrmMethodOptions,
+    SimpleMikroOrmMethodOptions,
+} from "./types/mikro-orm-method-options.type.js";
 
 /**
  * @publicApi
@@ -327,7 +332,7 @@ export class VSRepoMikroOrmAdapter<
         return this.em;
     }
 
-    async query<R = any>(query: string, options?: AdapterQueryOptions): Promise<R> {
+    async query<R = any>(query: string, options?: MikroOrmQueryOptions): Promise<R> {
         return await this.withErrorMapping("query", async () => {
             const em: Em = options?.db ?? this.em;
             const args = options?.args ?? [];
@@ -348,7 +353,7 @@ export class VSRepoMikroOrmAdapter<
         });
     }
 
-    async findOne(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity | null> {
+    async findOne(where?: VSRepoWhere<Entity>, options?: MikroOrmMethodOptions<Entity>): Promise<Entity | null> {
         return await this.withErrorMapping("findOne", async () => {
             const em: Em = options?.db ?? this.em;
             const mikroWhere = this.parseWhere(where);
@@ -362,7 +367,7 @@ export class VSRepoMikroOrmAdapter<
         });
     }
 
-    async findOneOrThrow(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity> {
+    async findOneOrThrow(where?: VSRepoWhere<Entity>, options?: MikroOrmMethodOptions<Entity>): Promise<Entity> {
         return await this.withErrorMapping("findOneOrThrow", async () => {
             const em: Em = options?.db ?? this.em;
             const mikroWhere = this.parseWhere(where);
@@ -380,7 +385,7 @@ export class VSRepoMikroOrmAdapter<
         });
     }
 
-    async findMany(where?: VSRepoWhere<Entity>, options?: AdapterMethodOptions<Entity>): Promise<Entity[]> {
+    async findMany(where?: VSRepoWhere<Entity>, options?: MikroOrmMethodOptions<Entity>): Promise<Entity[]> {
         return await this.withErrorMapping("findMany", async () => {
             const em: Em = options?.db ?? this.em;
 
@@ -428,7 +433,7 @@ export class VSRepoMikroOrmAdapter<
         );
     }
 
-    async save(obj: DeepPartial<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
+    async save(obj: DeepPartial<Entity>, options?: SimpleMikroOrmMethodOptions<Entity>): Promise<Entity> {
         return await this.withErrorMapping(
             "save",
             async () => await this.saveWithoutMapping(obj, this.resolveRead(options), options?.db),
@@ -439,12 +444,12 @@ export class VSRepoMikroOrmAdapter<
     private async saveWithoutMapping(
         obj: DeepPartial<Entity>,
         read: MikroOrmReadOptions | undefined,
-        tx?: Em,
+        em?: Em,
     ): Promise<Entity> {
         const data = obj as any;
         const pk = data[this.pkName];
 
-        return await this.runTransactional(tx, async parent =>
+        return await this.runTransactional(em, async parent =>
             this.writeThenRead(parent, read, async tx => {
                 this.debug(() => ["Saving a record:", { pk, read }]);
 
@@ -465,7 +470,7 @@ export class VSRepoMikroOrmAdapter<
         );
     }
 
-    async saveMany(objs: DeepPartial<Entity>[], options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity[]> {
+    async saveMany(objs: DeepPartial<Entity>[], options?: SimpleMikroOrmMethodOptions<Entity>): Promise<Entity[]> {
         return await this.withErrorMapping("saveMany", async () => {
             if (objs.length === 0) return [];
 
@@ -485,7 +490,7 @@ export class VSRepoMikroOrmAdapter<
         });
     }
 
-    async create(obj: DeepPartial<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
+    async create(obj: DeepPartial<Entity>, options?: SimpleMikroOrmMethodOptions<Entity>): Promise<Entity> {
         return await this.withErrorMapping("create", async () => {
             const read = this.resolveRead(options);
 
@@ -506,7 +511,7 @@ export class VSRepoMikroOrmAdapter<
 
     async createMany(
         objs: DeepPartial<Entity>[],
-        options?: WithIgnoreConflicts<RestrictAdapterMethodOptions<Entity>>,
+        options?: WithIgnoreConflicts<RestrictMikroOrmMethodOptions<Entity>>,
     ): Promise<CountResult> {
         return await this.withErrorMapping("createMany", async () => {
             if (objs.length === 0) {
@@ -533,7 +538,7 @@ export class VSRepoMikroOrmAdapter<
 
     async createManyReturning(
         objs: DeepPartial<Entity>[],
-        options?: WithIgnoreConflicts<SimpleAdapterMethodOptions<Entity>>,
+        options?: WithIgnoreConflicts<SimpleMikroOrmMethodOptions<Entity>>,
     ): Promise<Entity[]> {
         return await this.withErrorMapping("createManyReturning", async () => {
             if (options?.ignoreConflicts) {
@@ -585,7 +590,7 @@ export class VSRepoMikroOrmAdapter<
         });
     }
 
-    async delete(where: VSRepoWhere<Entity>, options?: SimpleAdapterMethodOptions<Entity>): Promise<Entity> {
+    async delete(where: VSRepoWhere<Entity>, options?: SimpleMikroOrmMethodOptions<Entity>): Promise<Entity> {
         return await this.withErrorMapping("delete", async () => {
             const read = this.resolveRead(options);
             const mikroWhere = this.parseWhere(where);
@@ -608,7 +613,10 @@ export class VSRepoMikroOrmAdapter<
         });
     }
 
-    async deleteMany(where: VSRepoWhere<Entity>, options?: RestrictAdapterMethodOptions<Entity>): Promise<CountResult> {
+    async deleteMany(
+        where: VSRepoWhere<Entity>,
+        options?: RestrictMikroOrmMethodOptions<Entity>,
+    ): Promise<CountResult> {
         return await this.withErrorMapping("deleteMany", async () => {
             const em: Em = options?.db ?? this.em;
 
@@ -640,7 +648,7 @@ export class VSRepoMikroOrmAdapter<
      */
     async deleteManyReturning(
         where: VSRepoWhere<Entity>,
-        options?: SimpleAdapterMethodOptions<Entity>,
+        options?: SimpleMikroOrmMethodOptions<Entity>,
     ): Promise<Entity[]> {
         return await this.withErrorMapping("deleteManyReturning", async () => {
             const mikroWhere = this.parseWhere(where);
@@ -674,7 +682,7 @@ export class VSRepoMikroOrmAdapter<
     async update(
         where: VSRepoWhere<Entity>,
         obj: DeepPartial<Entity>,
-        options?: SimpleAdapterMethodOptions<Entity>,
+        options?: SimpleMikroOrmMethodOptions<Entity>,
     ): Promise<Entity> {
         return await this.withErrorMapping("update", async () => {
             const read = this.resolveRead(options);
@@ -703,7 +711,7 @@ export class VSRepoMikroOrmAdapter<
     async updateMany(
         where: VSRepoWhere<Entity>,
         obj: DeepPartial<Entity>,
-        options?: RestrictAdapterMethodOptions<Entity>,
+        options?: RestrictMikroOrmMethodOptions<Entity>,
     ): Promise<CountResult> {
         return await this.withErrorMapping("updateMany", async () => {
             const em: Em = options?.db ?? this.em;
@@ -738,7 +746,7 @@ export class VSRepoMikroOrmAdapter<
     async updateManyReturning(
         where: VSRepoWhere<Entity>,
         obj: DeepPartial<Entity>,
-        options?: SimpleAdapterMethodOptions<Entity>,
+        options?: SimpleMikroOrmMethodOptions<Entity>,
     ): Promise<Entity[]> {
         return await this.withErrorMapping("updateManyReturning", async () => {
             const mikroWhere = this.parseWhere(where);
@@ -772,7 +780,7 @@ export class VSRepoMikroOrmAdapter<
         });
     }
 
-    async count(where?: VSRepoWhere<Entity>, options?: RestrictAdapterMethodOptions<Entity>): Promise<number> {
+    async count(where?: VSRepoWhere<Entity>, options?: RestrictMikroOrmMethodOptions<Entity>): Promise<number> {
         return await this.withErrorMapping("count", async () => {
             const em: Em = options?.db ?? this.em;
 
@@ -784,7 +792,7 @@ export class VSRepoMikroOrmAdapter<
         });
     }
 
-    async exists(where?: VSRepoWhere<Entity>, options?: RestrictAdapterMethodOptions<Entity>): Promise<boolean> {
+    async exists(where?: VSRepoWhere<Entity>, options?: RestrictMikroOrmMethodOptions<Entity>): Promise<boolean> {
         return await this.withErrorMapping("exists", async () => {
             const em: Em = options?.db ?? this.em;
             const mikroWhere = this.parseWhere(where);
@@ -801,7 +809,7 @@ export class VSRepoMikroOrmAdapter<
         where: VSRepoWhere<Entity>,
         create: DeepPartial<Entity>,
         update: DeepPartial<Entity>,
-        options?: SimpleAdapterMethodOptions<Entity>,
+        options?: SimpleMikroOrmMethodOptions<Entity>,
     ): Promise<Entity> {
         return await this.withErrorMapping("upsert", async () => {
             const read = this.resolveRead(options);
@@ -837,7 +845,7 @@ export class VSRepoMikroOrmAdapter<
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
-        options: SimpleAdapterMethodOptions<Entity> | undefined,
+        options: SimpleMikroOrmMethodOptions<Entity> | undefined,
     ): Promise<Entity> {
         const methodName = `${VSRepoMikroOrmAdapter.atomicOperationNames[operation]}One`;
 
@@ -878,7 +886,7 @@ export class VSRepoMikroOrmAdapter<
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
-        options?: SimpleAdapterMethodOptions<Entity>,
+        options?: SimpleMikroOrmMethodOptions<Entity>,
     ): Promise<Entity> {
         return await this.atomicUpdate("+", field, value, where, options);
     }
@@ -887,7 +895,7 @@ export class VSRepoMikroOrmAdapter<
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
-        options?: SimpleAdapterMethodOptions<Entity>,
+        options?: SimpleMikroOrmMethodOptions<Entity>,
     ): Promise<Entity> {
         return await this.atomicUpdate("-", field, value, where, options);
     }
@@ -896,7 +904,7 @@ export class VSRepoMikroOrmAdapter<
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
-        options?: SimpleAdapterMethodOptions<Entity>,
+        options?: SimpleMikroOrmMethodOptions<Entity>,
     ): Promise<Entity> {
         return await this.atomicUpdate("*", field, value, where, options);
     }
@@ -905,7 +913,7 @@ export class VSRepoMikroOrmAdapter<
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
-        options?: SimpleAdapterMethodOptions<Entity>,
+        options?: SimpleMikroOrmMethodOptions<Entity>,
     ): Promise<Entity> {
         return await this.atomicUpdate("/", field, value, where, options);
     }
@@ -917,7 +925,7 @@ export class VSRepoMikroOrmAdapter<
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
-        options: RestrictAdapterMethodOptions<Entity> | undefined,
+        options: RestrictMikroOrmMethodOptions<Entity> | undefined,
     ): Promise<CountResult> {
         const methodName = `${VSRepoMikroOrmAdapter.atomicOperationNames[operation]}Many`;
 
@@ -939,7 +947,7 @@ export class VSRepoMikroOrmAdapter<
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
-        options?: RestrictAdapterMethodOptions<Entity>,
+        options?: RestrictMikroOrmMethodOptions<Entity>,
     ): Promise<CountResult> {
         return await this.atomicUpdateMany("+", field, value, where, options);
     }
@@ -948,7 +956,7 @@ export class VSRepoMikroOrmAdapter<
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
-        options?: RestrictAdapterMethodOptions<Entity>,
+        options?: RestrictMikroOrmMethodOptions<Entity>,
     ): Promise<CountResult> {
         return await this.atomicUpdateMany("-", field, value, where, options);
     }
@@ -957,7 +965,7 @@ export class VSRepoMikroOrmAdapter<
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
-        options?: RestrictAdapterMethodOptions<Entity>,
+        options?: RestrictMikroOrmMethodOptions<Entity>,
     ): Promise<CountResult> {
         return await this.atomicUpdateMany("*", field, value, where, options);
     }
@@ -966,7 +974,7 @@ export class VSRepoMikroOrmAdapter<
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
-        options?: RestrictAdapterMethodOptions<Entity>,
+        options?: RestrictMikroOrmMethodOptions<Entity>,
     ): Promise<CountResult> {
         return await this.atomicUpdateMany("/", field, value, where, options);
     }
@@ -975,7 +983,7 @@ export class VSRepoMikroOrmAdapter<
         operation: "sum" | "avg" | "min" | "max",
         field: NumericKeys<Entity>,
         where: VSRepoWhere<Entity> | undefined,
-        options: RestrictAdapterMethodOptions<Entity> | undefined,
+        options: RestrictMikroOrmMethodOptions<Entity> | undefined,
     ): Promise<number | null> {
         const methodName = VSRepoMikroOrmAdapter.aggregateOperationNames[operation];
 
@@ -998,7 +1006,7 @@ export class VSRepoMikroOrmAdapter<
     async sum(
         field: NumericKeys<Entity>,
         where?: VSRepoWhere<Entity>,
-        options?: RestrictAdapterMethodOptions<Entity>,
+        options?: RestrictMikroOrmMethodOptions<Entity>,
     ): Promise<number | null> {
         return await this.aggregate("sum", field, where, options);
     }
@@ -1006,7 +1014,7 @@ export class VSRepoMikroOrmAdapter<
     async average(
         field: NumericKeys<Entity>,
         where?: VSRepoWhere<Entity>,
-        options?: RestrictAdapterMethodOptions<Entity>,
+        options?: RestrictMikroOrmMethodOptions<Entity>,
     ): Promise<number | null> {
         return await this.aggregate("avg", field, where, options);
     }
@@ -1014,7 +1022,7 @@ export class VSRepoMikroOrmAdapter<
     async min(
         field: NumericKeys<Entity>,
         where?: VSRepoWhere<Entity>,
-        options?: RestrictAdapterMethodOptions<Entity>,
+        options?: RestrictMikroOrmMethodOptions<Entity>,
     ): Promise<number | null> {
         return await this.aggregate("min", field, where, options);
     }
@@ -1022,7 +1030,7 @@ export class VSRepoMikroOrmAdapter<
     async max(
         field: NumericKeys<Entity>,
         where?: VSRepoWhere<Entity>,
-        options?: RestrictAdapterMethodOptions<Entity>,
+        options?: RestrictMikroOrmMethodOptions<Entity>,
     ): Promise<number | null> {
         return await this.aggregate("max", field, where, options);
     }
