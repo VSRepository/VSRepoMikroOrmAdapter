@@ -6,6 +6,38 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **`adapterOptions` (`MikroOrmAdapterOptions`).** Mikro ORM options forwarded by `VSRepository` to the adapter, typed through `MikroOrmTypes`: `lockMode`, `lockVersion`, `lockTableAliases`, `connectionType`, `filters`, `schema`, `disableIdentityMap`, `refresh` and `logging`. Each method honors the fields that make sense for it and ignores the rest (see the README)
+- **Optimistic lock.** `lockMode: LockMode.OPTIMISTIC` with `lockVersion` makes `findOne`, `findOneOrThrow`, `update`, `delete`, `upsert`, `save` and the atomic `*One` methods fail with `TRANSACTION_CONFLICT` when the loaded record isn't at the expected version, before changing anything. The version column is loaded even when `select` doesn't ask for it
+- **Pessimistic lock.** `lockMode` and `lockTableAliases` reach the query of the reads and of the methods that load a record before changing it; in `updateManyReturning` and `deleteManyReturning`, `lockMode` overrides `manyReturningLockMode` for the call
+- **Validation of lock combinations.** `lockVersion` without `LockMode.OPTIMISTIC` fails with `INVALID_QUERY`, and `LockMode.OPTIMISTIC` in `findMany`, `saveMany`, `updateManyReturning` and `deleteManyReturning` fails with `NOT_SUPPORTED`, before any query runs
+- `filters`, `schema` and `logging` also reach the native operations (`updateMany`, `deleteMany`, the atomic `*Many`), the inserts, `count`, and the re-read of the written records, so a record found with a filter turned off is read back with the same filter
+
+### Changed
+
+- `vsrepo` peer dependency updated to `3.0.0-dev.9`, which forwards `adapterOptions` to every call it makes to the adapter
+
+---
+
+## [Unreleased] (Português)
+
+### Adicionado
+
+- **`adapterOptions` (`MikroOrmAdapterOptions`).** Options do Mikro ORM repassadas pelo `VSRepository` ao adapter, tipadas pelo `MikroOrmTypes`: `lockMode`, `lockVersion`, `lockTableAliases`, `connectionType`, `filters`, `schema`, `disableIdentityMap`, `refresh` e `logging`. Cada método respeita os campos que fazem sentido para ele e ignora o resto (veja o README)
+- **Lock otimista.** `lockMode: LockMode.OPTIMISTIC` com `lockVersion` faz `findOne`, `findOneOrThrow`, `update`, `delete`, `upsert`, `save` e os atômicos `*One` falharem com `TRANSACTION_CONFLICT` quando o registro lido não está na versão esperada, antes de alterar qualquer coisa. A coluna de versão é lida mesmo que o `select` não a peça
+- **Lock pessimista.** `lockMode` e `lockTableAliases` chegam à query das leituras e dos métodos que leem um registro antes de alterá-lo; no `updateManyReturning` e no `deleteManyReturning`, o `lockMode` sobrescreve o `manyReturningLockMode` na chamada
+- **Validação das combinações de lock.** `lockVersion` sem `LockMode.OPTIMISTIC` falha com `INVALID_QUERY`, e `LockMode.OPTIMISTIC` em `findMany`, `saveMany`, `updateManyReturning` e `deleteManyReturning` falha com `NOT_SUPPORTED`, antes de qualquer query rodar
+- `filters`, `schema` e `logging` também chegam às operações nativas (`updateMany`, `deleteMany`, os atômicos `*Many`), aos inserts, ao `count` e à releitura dos registros escritos, então um registro encontrado com um filtro desligado é relido com o mesmo filtro
+
+### Alterado
+
+- A peer dependency `vsrepo` foi atualizada para a `3.0.0-dev.9`, que repassa o `adapterOptions` a toda chamada que faz ao adapter
+
+---
+
 ## [0.1.0] - 2026-11-29
 
 First version of `@vsrepo/mikro-orm-adapter`: a `VSRepoAdapter` for [VSRepository v3](https://github.com/VSRepository/VSRepository) (`vsrepo` `^3.0.0-dev.8`) backed by Mikro ORM 7 (`@mikro-orm/sql` `^7.2.12`).

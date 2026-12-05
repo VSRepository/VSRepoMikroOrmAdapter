@@ -38,6 +38,7 @@ Implementação de `VSRepoAdapter` para o [VSRepository v3](https://github.com/V
 - [Transações](#transações)
     - [Iniciando uma transação sem uma instância do adapter (`execInTransaction`)](#iniciando-uma-transação-sem-uma-instância-do-adapter-execintransaction)
     - [Locks no `updateManyReturning` e no `deleteManyReturning`](#locks-no-updatemanyreturning-e-no-deletemanyreturning)
+- [`adapterOptions`](#adapteroptions)
 - [Erros](#erros)
 - [Logging](#logging)
 - [Requisitos](#requisitos)
@@ -278,7 +279,7 @@ O adapter é coberto por testes de integração em PostgreSQL, PGlite, MySQL, Ma
 | Locks `PESSIMISTIC_PARTIAL_WRITE` e `PESSIMISTIC_WRITE_OR_FAIL` | PostgreSQL, PGlite, MySQL, MariaDB         | SQL Server, Oracle. O SQLite ignora qualquer lock                                                                                                                                 |
 | `timeoutMs` em transações                                       | todos os bancos, menos o Oracle            | Oracle — o driver dele não respeita o `AbortSignal` que o Mikro ORM usa                                                                                                           |
 
-Sensibilidade à *case* do `like`, `contains`, `startsWith` e `endsWith` (sem `ignoreCase`): **não** diferencia maiúsculas e minúsculas no SQLite, MySQL, MariaDB e SQL Server com as collations padrão; diferencia no PostgreSQL e no Oracle. Use `ignoreCase: true` para ignorar a caixa em qualquer banco.
+Sensibilidade à _case_ do `like`, `contains`, `startsWith` e `endsWith` (sem `ignoreCase`): **não** diferencia maiúsculas e minúsculas no SQLite, MySQL, MariaDB e SQL Server com as collations padrão; diferencia no PostgreSQL e no Oracle. Use `ignoreCase: true` para ignorar a caixa em qualquer banco.
 
 Níveis de isolamento aceitos pelo `runInTransaction`:
 
@@ -344,6 +345,45 @@ Os dois métodos primeiro selecionam os registros que serão atualizados/deletad
 - `LockMode.NONE`: não trava. Uma linha alterada ou removida por outra transação entre a seleção e o update/delete ainda pode ser atualizada/deletada, ou faltar no resultado.
 
 Bancos sem lock de linha (ex.: SQLite) ignoram o lock. Para garantir que não há problemas de concorrência sem locks, rode o método dentro de um `repository.transaction()` com um nível de isolamento maior e passe `{ db: tx }`.
+
+## `adapterOptions`
+
+Todo método aceita `adapterOptions` nas options: um objeto específico do Mikro ORM que o `VSRepository` repassa intacto ao adapter. Passe `MikroOrmTypes` como terceiro generic do seu repository para tê-lo tipado:
+
+```typescript
+class BookRepository extends VSRepository<Book, number, MikroOrmTypes> {}
+
+// Lock otimista: falha com TRANSACTION_CONFLICT se o registro não estiver mais na versão 3
+await bookRepository.update(
+    { id: 1 },
+    { title: "Novo título" },
+    { adapterOptions: { lockMode: LockMode.OPTIMISTIC, lockVersion: 3 } },
+);
+
+// Desliga o filtro de soft-delete nesta chamada
+await bookRepository.findMany({}, { adapterOptions: { filters: { softDelete: false } } });
+```
+
+É um único objeto compartilhado por todos os métodos. Cada método respeita os campos que fazem sentido para ele e ignora o resto, então o `VSRepository` pode enviar o mesmo objeto a todas as queries que um método executa (por exemplo, ao `findMany` e ao `count` de um método `findAndCount*`).
+
+| Campo                                           | O que faz                                                                         | Respeitado por                                                                                                                                                                                      |
+| ----------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lockMode` (pessimista)                         | Trava as linhas lidas (`FOR UPDATE`, ...). Exige transação.                       | `findOne`, `findOneOrThrow`, `findMany`, `update`, `delete`, `upsert`, `save`, `saveMany`, `incrementOne`, `decrementOne`, `multiplyOne`, `divideOne`, `updateManyReturning`, `deleteManyReturning` |
+| `lockTableAliases`                              | Tabelas travadas pelo `lockMode`, quando há joins.                                | os mesmos do `lockMode`                                                                                                                                                                             |
+| `lockMode: LockMode.OPTIMISTIC` + `lockVersion` | Falha com `TRANSACTION_CONFLICT` se o registro lido não estiver em `lockVersion`. | `findOne`, `findOneOrThrow`, `update`, `delete`, `upsert`, `save`, `incrementOne`, `decrementOne`, `multiplyOne`, `divideOne`                                                                       |
+| `connectionType`                                | `"read"` roda a query numa réplica de leitura.                                    | `findOne`, `findOneOrThrow`, `findMany`, `count`, `exists`, `sum`, `average`, `min`, `max`                                                                                                          |
+| `disableIdentityMap`, `refresh`                 | Não registra as entidades no identity map / recarrega as que já estão nele.       | `findOne`, `findOneOrThrow`, `findMany`                                                                                                                                                             |
+| `filters`                                       | Liga/desliga filtros do Mikro ORM.                                                | todo método que lê ou escreve registros, inclusive a releitura dos registros escritos                                                                                                               |
+| `schema`                                        | Schema em que a query roda.                                                       | todo método que lê ou escreve registros                                                                                                                                                             |
+| `logging`                                       | Opções de log (ex.: `label`) das queries.                                         | todo método que lê ou escreve registros                                                                                                                                                             |
+
+`runInTransaction` e `query` ignoram o `adapterOptions`.
+
+### Locks
+
+- **Lock otimista.** A entidade precisa de uma propriedade `version`. Nos métodos que leem um registro antes de alterá-lo (`update`, `delete`, `upsert`, `save`, os atômicos `*One`), a checagem roda antes da alteração, então uma versão desatualizada nunca escreve. Sem `lockVersion`, o `OPTIMISTIC` só confere que a entidade tem versão.
+- **Lock pessimista.** Exige uma transação aberta; fora dela, a chamada falha com `TRANSACTION_NOT_STARTED`. No `updateManyReturning` e no `deleteManyReturning`, o `lockMode` sobrescreve o [`manyReturningLockMode`](#locks-no-updatemanyreturning-e-no-deletemanyreturning) na chamada.
+- **Combinações inválidas falham antes de tocar no banco:** `lockVersion` sem `lockMode: LockMode.OPTIMISTIC` falha com `INVALID_QUERY`, e `LockMode.OPTIMISTIC` num método que trabalha com mais de um registro (`findMany`, `saveMany`, `updateManyReturning`, `deleteManyReturning`) falha com `NOT_SUPPORTED`.
 
 ## Erros
 
