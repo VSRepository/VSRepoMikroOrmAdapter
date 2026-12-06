@@ -22,6 +22,7 @@ import { resolveIsolationLevel } from "./resolvers/isolation-level.resolver.js";
 import { mapMikroOrmError } from "./resolvers/map-mikro-orm-error.resolver.js";
 import { parseMikroOrmWhere, WhereParserOptions } from "./parsers/where.parser.js";
 import { parseMikroOrmOrderBy } from "./parsers/order-by.parser.js";
+import { resolveRelationsToPopulate } from "./utils/relations-to-populate.util.js";
 import { parseMikroOrmPagination } from "./parsers/pagination.parser.js";
 import { MikroOrmReadOptions, ReadInput, resolveMikroOrmReadOptions } from "./resolvers/read-options.resolver.js";
 import {
@@ -333,6 +334,25 @@ export class VSRepoMikroOrmAdapter<
     }
 
     /**
+     * Carrega as coleções de `data` recebidas como array antes do `assign`, para que `collection.set()` tenha o
+     * estado atual para comparar. Ver `resolveRelationsToPopulate`.
+     */
+    private async populateAssigned(
+        em: Em,
+        entity: Entity,
+        data: unknown,
+        scope?: Record<string, unknown>,
+    ): Promise<void> {
+        const keys = resolveRelationsToPopulate(this.entityMetadata, data as Record<string, unknown>);
+
+        if (keys.length === 0) return;
+
+        this.debug(() => ["Populating collections before assign:", { keys }]);
+
+        await em.populate(entity as object, keys as any, scope as any);
+    }
+
+    /**
      * Roda `write` e devolve a entidade escrita como o `select`/`relations` pedem.
      *
      * Sem `select` nem `relations`, `write` roda no próprio `tx` e a entidade que ele devolve é a resposta.
@@ -529,6 +549,8 @@ export class VSRepoMikroOrmAdapter<
                         if (resolved.optimistic) {
                             await tx.lock(existing, LockMode.OPTIMISTIC, resolved.optimistic);
                         }
+
+                        await this.populateAssigned(tx, existing, data, scope);
 
                         entity = tx.assign(existing, data, { ignoreUndefined: true });
                     } else {
@@ -799,6 +821,8 @@ export class VSRepoMikroOrmAdapter<
                             throw this.notFound();
                         }
 
+                        await this.populateAssigned(tx, entity, obj, scope);
+
                         tx.assign(entity, obj as any, { ignoreUndefined: true });
 
                         await tx.flush();
@@ -938,6 +962,10 @@ export class VSRepoMikroOrmAdapter<
                         this.debug(() => ["Resolved args for upsert:", { read, where: mikroWhere }]);
 
                         const existing = await this.findFirst(tx, mikroWhere, { find, optimistic });
+
+                        if (existing) {
+                            await this.populateAssigned(tx, existing, update, scope);
+                        }
 
                         const entity = existing
                             ? tx.assign(existing, update as any, { ignoreUndefined: true })

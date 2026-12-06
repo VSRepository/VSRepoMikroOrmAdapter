@@ -32,6 +32,7 @@
     - [Order and pagination](#order-and-pagination)
 - [Writing](#writing)
     - [How each write method works](#how-each-write-method-works)
+    - [Assigning collections on update](#assigning-collections-on-update)
     - [Merging `Collection` and `Reference` fields](#merging-collection-and-reference-fields)
 - [Atomic and aggregation methods](#atomic-and-aggregation-methods)
 - [Provider-specific limitations](#provider-specific-limitations)
@@ -205,6 +206,21 @@ Other things to know:
 - `save` looks the record up by primary key: if it exists, it's updated, otherwise it's created. `upsert(where, create, update)` finds the record by `where` and then updates or creates it with the Unit of Work — it's **not** a native `INSERT ... ON CONFLICT`, so a concurrent insert between the two steps can still fail with a unique violation.
 - On update, `undefined` is ignored; to clear a nullable column, send `null`.
 - `createManyReturning` and `updateManyReturning` don't guarantee that the returned records follow the order of the input.
+
+### Assigning collections on update
+
+On `update`, `upsert` and `save` (when the record already exists), a `1:m` or `m:n` field received as an **array replaces** the collection: the items that aren't in the array are removed (the pivot rows are deleted in a `m:n`; in a `1:m` the foreign key is cleared, or the child is deleted with `orphanRemoval`), and an empty array (`[]`) clears it. For that, the adapter loads the collection before assigning it, which costs one extra `SELECT` per collection field in the data.
+
+In a `1:m` whose foreign key is **not nullable**, removing an item without `orphanRemoval: true` fails and nothing is written (Mikro ORM refuses to leave the child without a parent). Set `orphanRemoval: true` on the collection, or `nullable: true` or `deleteRule: "cascade"` on the owning side.
+
+```typescript
+// the room now has exactly these amenities; [] would remove all of them
+await roomRepository.update({ id }, { amenities: [wifi, projector] });
+```
+
+Items of the array can be entities, primary keys or objects: an object with the primary key of an existing record updates it, and an object without it becomes a new record.
+
+To-one relations (`m:1` and `1:1`) are **not** loaded. A primary key, an entity or `null` swaps the reference with no extra query. An object pointing to an existing record only swaps the reference: its other fields aren't written, so update that record through its own repository.
 
 ### Merging `Collection` and `Reference` fields
 

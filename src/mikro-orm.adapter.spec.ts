@@ -449,3 +449,48 @@ describe("provider e getPlaceholder", () => {
         expect(rows.map(r => r.title)).toEqual(["beta"]);
     });
 });
+
+describe("assigning collections to an existing record", () => {
+    const idOf = async (name: string) => (await authorRepo().findMany({ name }))[0]!.id;
+    const bookIdOf = async (title: string) => (await bookRepo().findMany({ title }))[0]!.id;
+
+    it("should keep changing a to-one relation received as a primary key without touching the related record", async () => {
+        const cy = await idOf("Cy");
+
+        await bookRepo().update({ title: "Gamma" }, { author: cy } as any);
+
+        expect((await bookRepo().findMany({ title: "Gamma" }, { relations: { author: true } }))[0]!.author?.name).toBe(
+            "Cy",
+        );
+        expect(await authorRepo().count({ name: "Bob" })).toBe(1);
+    });
+
+    it.each([
+        ["without relations", undefined],
+        ["with relations", { relations: { books: true } }],
+    ] as const)("should replace a collection received as objects of existing records, %s", async (_label, options) => {
+        const alpha = await bookIdOf("Alpha");
+
+        const ana = await authorRepo().update(
+            { name: "Ana" },
+            { books: [{ id: alpha, title: "Alpha 2", pages: 100 }] } as any,
+            options,
+        );
+
+        expect(ana.name).toBe("Ana");
+        expect(titles(await bookRepo().findMany({ title: { startsWith: "Alpha" } }))).toEqual(["Alpha 2"]);
+        // "beta" saiu da coleção, então perdeu o autor
+        expect((await bookRepo().findMany({ title: "beta" }, { relations: { author: true } }))[0]!.author).toBeNull();
+    });
+
+    it.each([
+        ["without relations", undefined],
+        ["with relations", { relations: { books: true } }],
+    ] as const)("should clear a collection received as an empty array, %s", async (_label, options) => {
+        await authorRepo().update({ name: "Ana" }, { books: [] } as any, options);
+
+        const ana = (await authorRepo().findMany({ name: "Ana" }, { relations: { books: true } }))[0]!;
+
+        expect(ana.books.getItems()).toEqual([]);
+    });
+});

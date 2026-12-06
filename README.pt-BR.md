@@ -32,6 +32,7 @@ Implementação de `VSRepoAdapter` para o [VSRepository v3](https://github.com/V
     - [Ordenação e paginação](#ordenação-e-paginação)
 - [Escrita](#escrita)
     - [Como cada método de escrita funciona](#como-cada-método-de-escrita-funciona)
+    - [Atribuindo coleções no update](#atribuindo-coleções-no-update)
     - [Mesclando campos `Collection` e `Reference`](#mesclando-campos-collection-e-reference)
 - [Métodos atômicos e de agregação](#métodos-atômicos-e-de-agregação)
 - [Limitações por provider](#limitações-por-provider)
@@ -205,6 +206,21 @@ Outras coisas que vale saber:
 - O `save` procura o registro pela chave primária: se existe, é atualizado, senão é criado. O `upsert(where, create, update)` acha o registro pelo `where` e depois atualiza ou cria pela Unit of Work — **não** é um `INSERT ... ON CONFLICT` nativo, então um insert concorrente entre os dois passos ainda pode falhar com violação de unicidade.
 - No update, `undefined` é ignorado; para limpar uma coluna nullable, envie `null`.
 - `createManyReturning` e `updateManyReturning` não garantem que os registros retornados sigam a ordem da entrada.
+
+### Atribuindo coleções no update
+
+No `update`, no `upsert` e no `save` (quando o registro já existe), um campo `1:m` ou `m:n` recebido como **array substitui** a coleção: os itens que não estão no array são removidos (as linhas da tabela pivô são apagadas no `m:n`; no `1:m` a chave estrangeira é limpa, ou o filho é apagado com `orphanRemoval`), e um array vazio (`[]`) a limpa. Para isso, o adapter carrega a coleção antes de atribuí-la, o que custa um `SELECT` extra por campo de coleção nos dados.
+
+Num `1:m` cuja chave estrangeira **não é nullable**, remover um item sem `orphanRemoval: true` falha e nada é gravado (o Mikro ORM se recusa a deixar o filho sem pai). Use `orphanRemoval: true` na coleção, ou `nullable: true` ou `deleteRule: "cascade"` no lado dono.
+
+```typescript
+// a sala passa a ter exatamente estas amenidades; [] removeria todas
+await roomRepository.update({ id }, { amenities: [wifi, projector] });
+```
+
+Os itens do array podem ser entidades, chaves primárias ou objetos: um objeto com a chave primária de um registro existente o atualiza, e um objeto sem ela vira um registro novo.
+
+As relações to-one (`m:1` e `1:1`) **não** são carregadas. Uma chave primária, uma entidade ou `null` troca a referência sem query extra. Um objeto que aponta para um registro existente só troca a referência: os outros campos dele não são gravados, então atualize esse registro pelo repositório dele.
 
 ### Mesclando campos `Collection` e `Reference`
 

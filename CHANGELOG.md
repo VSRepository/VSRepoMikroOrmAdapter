@@ -20,6 +20,10 @@ All notable changes to this project will be documented in this file.
 
 - `vsrepo` peer dependency updated to `3.0.0-dev.9`, which forwards `adapterOptions` to every call it makes to the adapter
 
+### Fixed
+
+- **Collections received as an array on `update`, `upsert` and `save`.** The adapter now loads a `1:m` or `m:n` collection before assigning an array to it (one extra `SELECT` per collection field in the data). Before, Mikro ORM's `Collection.set()` had no current state to compare against: an empty array (`[]`) did nothing, so the old rows (pivot rows, or children) stayed in the database, and items given as objects of records that already exist failed with a unique constraint violation. Now the array replaces the collection, and `[]` clears it. To-one relations are not affected
+
 ---
 
 ## [Unreleased] (Português)
@@ -35,6 +39,10 @@ All notable changes to this project will be documented in this file.
 ### Alterado
 
 - A peer dependency `vsrepo` foi atualizada para a `3.0.0-dev.9`, que repassa o `adapterOptions` a toda chamada que faz ao adapter
+
+### Corrigido
+
+- **Coleções recebidas como array no `update`, `upsert` e `save`.** O adapter agora carrega uma coleção `1:m` ou `m:n` antes de atribuir um array a ela (um `SELECT` extra por campo de coleção nos dados). Antes, o `Collection.set()` do Mikro ORM não tinha o estado atual para comparar: um array vazio (`[]`) não fazia nada, então as linhas antigas (da tabela pivô, ou os filhos) continuavam no banco, e itens passados como objetos de registros que já existem falhavam com violação de unicidade. Agora o array substitui a coleção, e `[]` a limpa. As relações to-one não são afetadas
 
 ---
 
