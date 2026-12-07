@@ -150,9 +150,7 @@ describe("MikroOrmGlobalConfig", () => {
 
             const output = log.mock.calls.map(call => String(call[0]));
 
-            expect(output.some(line => line.includes("[INFO]") && line.includes("initialized for entity 'Book'"))).toBe(
-                true,
-            );
+            expect(output.some(line => line.includes("[INFO]") && line.includes("initialized"))).toBe(true);
             expect(output.some(line => line.includes("[DEBUG]") && line.includes("Running raw query:"))).toBe(true);
         });
 

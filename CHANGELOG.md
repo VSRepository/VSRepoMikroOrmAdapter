@@ -6,6 +6,48 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [0.1.1] - 2026-12-07
+
+### Added
+
+- **`adapterOptions` (`MikroOrmAdapterOptions`).** Mikro ORM options forwarded by `VSRepository` to the adapter, typed through `MikroOrmTypes`: `lockMode`, `lockVersion`, `lockTableAliases`, `connectionType`, `filters`, `schema`, `disableIdentityMap`, `refresh` and `logging`. Each method honors the fields that make sense for it and ignores the rest (see the README)
+- **Optimistic lock.** `lockMode: LockMode.OPTIMISTIC` with `lockVersion` makes `findOne`, `findOneOrThrow`, `update`, `delete`, `upsert`, `save` and the atomic `*One` methods fail with `TRANSACTION_CONFLICT` when the loaded record isn't at the expected version, before changing anything. The version column is loaded even when `select` doesn't ask for it
+- **Pessimistic lock.** `lockMode` and `lockTableAliases` reach the query of the reads and of the methods that load a record before changing it; in `updateManyReturning` and `deleteManyReturning`, `lockMode` overrides `manyReturningLockMode` for the call
+- **Validation of lock combinations.** `lockVersion` without `LockMode.OPTIMISTIC` fails with `INVALID_QUERY`, and `LockMode.OPTIMISTIC` in `findMany`, `saveMany`, `updateManyReturning` and `deleteManyReturning` fails with `NOT_SUPPORTED`, before any query runs
+- `filters`, `schema` and `logging` also reach the native operations (`updateMany`, `deleteMany`, the atomic `*Many`), the inserts, `count`, and the re-read of the written records, so a record found with a filter turned off is read back with the same filter
+
+### Changed
+
+- **Nested transactions.** `runInTransaction` now honors `options.db`, and `execInTransaction` is documented for it: when `db` is already a transaction, a nested transaction (save point) is opened inside it. An error in the nested callback rolls back only the save point, and a nested transaction that finished is still rolled back if the outer one fails. `isolationLevel` is ignored in a nested transaction (the outer level applies), and `timeoutMs` still applies
+- `vsrepo` peer dependency updated to `3.0.0-dev.9`, which forwards `adapterOptions` to every call it makes to the adapter
+
+### Fixed
+
+- **Collections received as an array on `update`, `upsert` and `save`.** The adapter now loads a `1:m` or `m:n` collection before assigning an array to it (one extra `SELECT` per collection field in the data). Before, Mikro ORM's `Collection.set()` had no current state to compare against: an empty array (`[]`) did nothing, so the old rows (pivot rows, or children) stayed in the database, and items given as objects of records that already exist failed with a unique constraint violation. Now the array replaces the collection, and `[]` clears it. To-one relations are not affected
+
+---
+
+## [0.1.1] - 2026-12-07 (Português)
+
+### Adicionado
+
+- **`adapterOptions` (`MikroOrmAdapterOptions`).** Options do Mikro ORM repassadas pelo `VSRepository` ao adapter, tipadas pelo `MikroOrmTypes`: `lockMode`, `lockVersion`, `lockTableAliases`, `connectionType`, `filters`, `schema`, `disableIdentityMap`, `refresh` e `logging`. Cada método respeita os campos que fazem sentido para ele e ignora o resto (veja o README)
+- **Lock otimista.** `lockMode: LockMode.OPTIMISTIC` com `lockVersion` faz `findOne`, `findOneOrThrow`, `update`, `delete`, `upsert`, `save` e os atômicos `*One` falharem com `TRANSACTION_CONFLICT` quando o registro lido não está na versão esperada, antes de alterar qualquer coisa. A coluna de versão é lida mesmo que o `select` não a peça
+- **Lock pessimista.** `lockMode` e `lockTableAliases` chegam à query das leituras e dos métodos que leem um registro antes de alterá-lo; no `updateManyReturning` e no `deleteManyReturning`, o `lockMode` sobrescreve o `manyReturningLockMode` na chamada
+- **Validação das combinações de lock.** `lockVersion` sem `LockMode.OPTIMISTIC` falha com `INVALID_QUERY`, e `LockMode.OPTIMISTIC` em `findMany`, `saveMany`, `updateManyReturning` e `deleteManyReturning` falha com `NOT_SUPPORTED`, antes de qualquer query rodar
+- `filters`, `schema` e `logging` também chegam às operações nativas (`updateMany`, `deleteMany`, os atômicos `*Many`), aos inserts, ao `count` e à releitura dos registros escritos, então um registro encontrado com um filtro desligado é relido com o mesmo filtro
+
+### Alterado
+
+- **Transações aninhadas.** O `runInTransaction` passa a respeitar `options.db`, e o `execInTransaction` também aninha: quando `db` já é uma transação, uma transação aninhada (savepoint) é aberta dentro dela. Um erro no callback aninhado desfaz só o savepoint, e uma aninhada que terminou ainda sofre rollback se a externa falhar. O `isolationLevel` é ignorado numa aninhada (vale o nível da externa), e o `timeoutMs` continua valendo
+- A peer dependency `vsrepo` foi atualizada para a `3.0.0-dev.9`, que repassa o `adapterOptions` a toda chamada que faz ao adapter
+
+### Corrigido
+
+- **Coleções recebidas como array no `update`, `upsert` e `save`.** O adapter agora carrega uma coleção `1:m` ou `m:n` antes de atribuir um array a ela (um `SELECT` extra por campo de coleção nos dados). Antes, o `Collection.set()` do Mikro ORM não tinha o estado atual para comparar: um array vazio (`[]`) não fazia nada, então as linhas antigas (da tabela pivô, ou os filhos) continuavam no banco, e itens passados como objetos de registros que já existem falhavam com violação de unicidade. Agora o array substitui a coleção, e `[]` a limpa. As relações to-one não são afetadas
+
+---
+
 ## [0.1.0] - 2026-11-29
 
 First version of `@vsrepo/mikro-orm-adapter`: a `VSRepoAdapter` for [VSRepository v3](https://github.com/VSRepository/VSRepository) (`vsrepo` `^3.0.0-dev.8`) backed by Mikro ORM 7 (`@mikro-orm/sql` `^7.2.12`).

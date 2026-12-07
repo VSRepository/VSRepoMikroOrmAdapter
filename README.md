@@ -32,12 +32,15 @@
     - [Order and pagination](#order-and-pagination)
 - [Writing](#writing)
     - [How each write method works](#how-each-write-method-works)
+    - [Assigning collections on update](#assigning-collections-on-update)
     - [Merging `Collection` and `Reference` fields](#merging-collection-and-reference-fields)
 - [Atomic and aggregation methods](#atomic-and-aggregation-methods)
 - [Provider-specific limitations](#provider-specific-limitations)
 - [Transactions](#transactions)
+    - [Nested transactions](#nested-transactions)
     - [Starting a transaction without an adapter instance (`execInTransaction`)](#starting-a-transaction-without-an-adapter-instance-execintransaction)
     - [Locks in `updateManyReturning` and `deleteManyReturning`](#locks-in-updatemanyreturning-and-deletemanyreturning)
+- [`adapterOptions`](#adapteroptions)
 - [Errors](#errors)
 - [Logging](#logging)
 - [Requirements](#requirements)
@@ -205,6 +208,21 @@ Other things to know:
 - On update, `undefined` is ignored; to clear a nullable column, send `null`.
 - `createManyReturning` and `updateManyReturning` don't guarantee that the returned records follow the order of the input.
 
+### Assigning collections on update
+
+On `update`, `upsert` and `save` (when the record already exists), a `1:m` or `m:n` field received as an **array replaces** the collection: the items that aren't in the array are removed (the pivot rows are deleted in a `m:n`; in a `1:m` the foreign key is cleared, or the child is deleted with `orphanRemoval`), and an empty array (`[]`) clears it. For that, the adapter loads the collection before assigning it, which costs one extra `SELECT` per collection field in the data.
+
+In a `1:m` whose foreign key is **not nullable**, removing an item without `orphanRemoval: true` fails and nothing is written (Mikro ORM refuses to leave the child without a parent). Set `orphanRemoval: true` on the collection, or `nullable: true` or `deleteRule: "cascade"` on the owning side.
+
+```typescript
+// the room now has exactly these amenities; [] would remove all of them
+await roomRepository.update({ id }, { amenities: [wifi, projector] });
+```
+
+Items of the array can be entities, primary keys or objects: an object with the primary key of an existing record updates it, and an object without it becomes a new record.
+
+To-one relations (`m:1` and `1:1`) are **not** loaded. A primary key, an entity or `null` swaps the reference with no extra query. An object pointing to an existing record only swaps the reference: its other fields aren't written, so update that record through its own repository.
+
 ### Merging `Collection` and `Reference` fields
 
 `VSRepository.merge()`/`combine()` can't build Mikro ORM `Collection`, `Reference` or entities, so for a field of those types it only accepts `strategy: "custom"` with a `customFn`. The adapter exports ready-made `customFn` factories:
@@ -315,9 +333,37 @@ await userRepository.transaction(
 
 `timeoutMs` aborts the transaction through an `AbortSignal` and surfaces as a `TIMEOUT` error.
 
+### Nested transactions
+
+`runInTransaction` (and `repository.transaction`) accepts `db`: the `EntityManager` the transaction is opened on (the adapter's one by default). When `db` is **already a transaction** — the `tx` of an outer callback — a **nested transaction** is opened inside it, as a save point (`SAVEPOINT`):
+
+```typescript
+await userRepository.transaction(async tx => {
+    await userRepository.save(user, { db: tx });
+
+    try {
+        await userRepository.transaction(
+            async inner => {
+                await auditLogRepository.create({ action: "user.save" }, { db: inner });
+                await notificationRepository.create({ userId: user.id }, { db: inner });
+            },
+            { db: tx },
+        );
+    } catch {
+        // Only the nested transaction was rolled back (to its save point): `user` is still part of `tx`.
+    }
+});
+```
+
+- If the nested callback throws, only its writes are rolled back. The outer transaction stays open and usable; if you let the error go up, the outer one rolls back too.
+- If the nested callback ends, its save point is released, but nothing is persisted until the outer transaction commits: if the outer one fails afterwards, the nested writes are rolled back with it.
+- Nesting can go as deep as you need, and a `db` that is **not** in a transaction simply opens a regular one.
+- `isolationLevel` is ignored in a nested transaction (a save point can't change it), so the outer transaction's level applies. `timeoutMs` still applies to the nested transaction.
+- The same applies to the static [`execInTransaction`](#starting-a-transaction-without-an-adapter-instance-execintransaction) when it receives a transaction.
+
 ### Starting a transaction without an adapter instance (`execInTransaction`)
 
-`runInTransaction` (and `repository.transaction`) is an instance method — it always opens the transaction on the `EntityManager` the adapter was built with. When you don't have an adapter/repository instance at hand, use the **static** `execInTransaction`, which takes the `EntityManager` explicitly:
+`runInTransaction` (and `repository.transaction`) is an instance method — it opens the transaction on the `EntityManager` the adapter was built with, unless you pass another one in `db`. When you don't have an adapter/repository instance at hand, use the **static** `execInTransaction`, which takes the `EntityManager` explicitly (or a transaction, to nest inside it):
 
 ```typescript
 import { MikroOrmAdapter } from "@vsrepo/mikro-orm-adapter";
@@ -344,6 +390,45 @@ Both methods first select the records that will be updated/deleted, inside a tra
 - `LockMode.NONE`: doesn't lock. A row changed or removed by another transaction between the selection and the update/delete can still be updated/deleted, or be missing from the result.
 
 Databases without row locks (e.g. SQLite) ignore the lock. To guarantee there are no concurrency issues without locks, run the method inside a `repository.transaction()` at a higher isolation level and pass `{ db: tx }`.
+
+## `adapterOptions`
+
+Every method accepts `adapterOptions` in its options: a Mikro ORM specific object that `VSRepository` forwards untouched to the adapter. Pass `MikroOrmTypes` as the third generic of your repository to get it typed:
+
+```typescript
+class BookRepository extends VSRepository<Book, number, MikroOrmTypes> {}
+
+// Optimistic lock: fails with TRANSACTION_CONFLICT if the record is no longer at version 3
+await bookRepository.update(
+    { id: 1 },
+    { title: "New title" },
+    { adapterOptions: { lockMode: LockMode.OPTIMISTIC, lockVersion: 3 } },
+);
+
+// Disables the soft-delete filter for this call
+await bookRepository.findMany({}, { adapterOptions: { filters: { softDelete: false } } });
+```
+
+It is a single object shared by all methods. Each method honors the fields that make sense for it and ignores the rest, so `VSRepository` can send the same object to every query a method runs (for example, to the `findMany` and to the `count` of a `findAndCount*` method).
+
+| Field                                           | What it does                                                                                 | Honored by                                                                                                                                                                                          |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lockMode` (pessimistic)                        | Locks the loaded rows (`FOR UPDATE`, ...). Needs a transaction.                              | `findOne`, `findOneOrThrow`, `findMany`, `update`, `delete`, `upsert`, `save`, `saveMany`, `incrementOne`, `decrementOne`, `multiplyOne`, `divideOne`, `updateManyReturning`, `deleteManyReturning` |
+| `lockTableAliases`                              | Tables locked by `lockMode`, when there are joins.                                           | the same as `lockMode`                                                                                                                                                                              |
+| `lockMode: LockMode.OPTIMISTIC` + `lockVersion` | Fails with `TRANSACTION_CONFLICT` if the loaded record isn't at `lockVersion`.               | `findOne`, `findOneOrThrow`, `update`, `delete`, `upsert`, `save`, `incrementOne`, `decrementOne`, `multiplyOne`, `divideOne`                                                                       |
+| `connectionType`                                | `"read"` runs the query in a read replica.                                                   | `findOne`, `findOneOrThrow`, `findMany`, `count`, `exists`, `sum`, `average`, `min`, `max`                                                                                                          |
+| `disableIdentityMap`, `refresh`                 | Doesn't register the entities in the identity map / reloads the ones that are already there. | `findOne`, `findOneOrThrow`, `findMany`                                                                                                                                                             |
+| `filters`                                       | Turns Mikro ORM filters on/off.                                                              | every method that reads or writes records, including the re-read of the written ones                                                                                                                |
+| `schema`                                        | Schema the query runs against.                                                               | every method that reads or writes records                                                                                                                                                           |
+| `logging`                                       | Logging options (e.g. `label`) of the queries.                                               | every method that reads or writes records                                                                                                                                                           |
+
+`runInTransaction` and `query` ignore `adapterOptions`.
+
+### Locks
+
+- **Optimistic lock.** The entity needs a `version` property. In the methods that load a record before changing it (`update`, `delete`, `upsert`, `save`, the atomic `*One`), the check runs before the change, so a stale version never writes. Without `lockVersion`, `OPTIMISTIC` only checks that the entity is versioned.
+- **Pessimistic lock.** Needs an open transaction; outside one, the call fails with `TRANSACTION_NOT_STARTED`. In `updateManyReturning` and `deleteManyReturning`, `lockMode` overrides [`manyReturningLockMode`](#locks-in-updatemanyreturning-and-deletemanyreturning) for the call.
+- **Invalid combinations fail before touching the database:** `lockVersion` without `lockMode: LockMode.OPTIMISTIC` fails with `INVALID_QUERY`, and `LockMode.OPTIMISTIC` in a method that works on more than one record (`findMany`, `saveMany`, `updateManyReturning`, `deleteManyReturning`) fails with `NOT_SUPPORTED`.
 
 ## Errors
 
@@ -377,7 +462,7 @@ The adapter uses `VSLogger` (from `vsrepo`) internally. Set `logLevel` to contro
 
 ## Requirements
 
-- `vsrepo` ^3.0.0-dev.8
+- `vsrepo` ^3.0.0-dev.9
 - `@mikro-orm/sql` ^7.2.12 (and a driver, such as `@mikro-orm/postgresql`)
 - Node.js `>=22`
 - A PostgreSQL, MySQL, MariaDB, SQLite, SQL Server or Oracle database

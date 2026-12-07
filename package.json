@@ -1,6 +1,6 @@
 {
   "name": "@vsrepo/mikro-orm-adapter",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": {
     "email": "joaodev.azevedo@outlook.com",
     "url": "https://github.com/jaobrabo123",
@@ -33,7 +33,7 @@
   },
   "peerDependencies": {
     "@mikro-orm/sql": "^7.2.12",
-    "vsrepo": "^3.0.0-dev.8"
+    "vsrepo": "^3.0.0-dev.9"
   },
   "exports": {
     ".": {

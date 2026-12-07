@@ -801,6 +801,162 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                 expect(await books().count()).toBe(6);
             });
 
+            it("should open a nested transaction (save point) when db is already a transaction", async () => {
+                await books().runInTransaction(async tx => {
+                    await books().create({ title: "Outer", pages: 1 }, { db: tx });
+
+                    await books().runInTransaction(
+                        async inner => {
+                            expect(inner.getTransactionContext()).not.toBe(tx.getTransactionContext());
+
+                            await books().create({ title: "Inner", pages: 1 }, { db: inner });
+                        },
+                        { db: tx },
+                    );
+                });
+
+                expect(await books().count()).toBe(8);
+            });
+
+            it("should roll back only the nested transaction when its error is handled by the outer one", async () => {
+                await books().runInTransaction(async tx => {
+                    await books().create({ title: "Outer", pages: 1 }, { db: tx });
+
+                    const code = await codeOf(
+                        books().runInTransaction(
+                            async inner => {
+                                await books().create({ title: "Inner", pages: 1 }, { db: inner });
+                                await authors().create({ name: "Ana" }, { db: inner });
+                            },
+                            { db: tx },
+                        ),
+                    );
+
+                    expect(code).toBe(AdapterErrorCode.UNIQUE_CONSTRAINT_VIOLATION);
+
+                    // The outer transaction is still usable after the save point was rolled back.
+                    await books().create({ title: "After", pages: 1 }, { db: tx });
+                });
+
+                expect(await books().count()).toBe(8);
+                expect(await books().count({ title: "Inner" })).toBe(0);
+            });
+
+            it("should roll back everything when the error of the nested transaction reaches the outer one", async () => {
+                const code = await codeOf(
+                    books().runInTransaction(async tx => {
+                        await books().create({ title: "Outer", pages: 1 }, { db: tx });
+                        await books().runInTransaction(
+                            async inner => {
+                                await authors().create({ name: "Ana" }, { db: inner });
+                            },
+                            { db: tx },
+                        );
+                    }),
+                );
+
+                expect(code).toBe(AdapterErrorCode.UNIQUE_CONSTRAINT_VIOLATION);
+                expect(await books().count()).toBe(6);
+            });
+
+            it("should roll back a finished nested transaction when the outer one fails afterwards", async () => {
+                class DomainError extends Error {}
+
+                const error = await catchError(
+                    books().runInTransaction(async tx => {
+                        await books().runInTransaction(
+                            async inner => {
+                                await books().create({ title: "Inner", pages: 1 }, { db: inner });
+                            },
+                            { db: tx },
+                        );
+
+                        throw new DomainError("business rule");
+                    }),
+                );
+
+                expect(error).toBeInstanceOf(DomainError);
+                expect(await books().count()).toBe(6);
+            });
+
+            it("should support several levels of nesting", async () => {
+                await books().runInTransaction(async tx1 => {
+                    await books().create({ title: "L1", pages: 1 }, { db: tx1 });
+
+                    await books().runInTransaction(
+                        async tx2 => {
+                            await books().create({ title: "L2", pages: 1 }, { db: tx2 });
+
+                            await codeOf(
+                                books().runInTransaction(
+                                    async tx3 => {
+                                        await books().create({ title: "L3", pages: 1 }, { db: tx3 });
+                                        await authors().create({ name: "Ana" }, { db: tx3 });
+                                    },
+                                    { db: tx2 },
+                                ),
+                            );
+                        },
+                        { db: tx1 },
+                    );
+                });
+
+                expect(await books().count()).toBe(8);
+                expect(await books().count({ title: "L3" })).toBe(0);
+            });
+
+            it("should let the methods that open their own transaction join a nested one", async () => {
+                await books().runInTransaction(async tx => {
+                    await books().runInTransaction(
+                        async inner => {
+                            await books().saveMany(
+                                [
+                                    { title: "S1", pages: 1 },
+                                    { title: "S2", pages: 2 },
+                                ],
+                                { db: inner },
+                            );
+                        },
+                        { db: tx },
+                    );
+
+                    expect(await books().count({ title: { in: ["S1", "S2"] } }, { db: tx })).toBe(2);
+                });
+            });
+
+            it("should open a nested transaction through the static execInTransaction", async () => {
+                await books().runInTransaction(async tx => {
+                    await VSRepoMikroOrmAdapter.execInTransaction(tx, async inner => {
+                        await books().create({ title: "Static nested", pages: 1 }, { db: inner });
+                    });
+
+                    await VSRepoMikroOrmAdapter.execInTransaction(tx, async inner => {
+                        await authors().create({ name: "Ana" }, { db: inner });
+                    }).catch(() => undefined);
+                });
+
+                expect(await books().count()).toBe(7);
+            });
+
+            it.skipIf(capabilities.isolationLevels.length === 0)(
+                "should ignore the isolation level of a nested transaction",
+                async () => {
+                    const [level] = capabilities.isolationLevels;
+                    const count = await books().runInTransaction(
+                        async tx =>
+                            await books().runInTransaction(
+                                async inner => await books().count(undefined, { db: inner }),
+                                {
+                                    db: tx,
+                                    isolationLevel: level,
+                                },
+                            ),
+                    );
+
+                    expect(count).toBe(6);
+                },
+            );
+
             it.each(capabilities.isolationLevels)("should accept the %s isolation level", async level => {
                 const count = await books().runInTransaction(async tx => await books().count(undefined, { db: tx }), {
                     isolationLevel: level,
