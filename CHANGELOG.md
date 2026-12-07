@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- **Nested transactions.** `runInTransaction` now honors `options.db`, and `execInTransaction` is documented for it: when `db` is already a transaction, a nested transaction (save point) is opened inside it. An error in the nested callback rolls back only the save point, and a nested transaction that finished is still rolled back if the outer one fails. `isolationLevel` is ignored in a nested transaction (the outer level applies), and `timeoutMs` still applies
 - `vsrepo` peer dependency updated to `3.0.0-dev.9`, which forwards `adapterOptions` to every call it makes to the adapter
 
 ### Fixed
@@ -38,6 +39,7 @@ All notable changes to this project will be documented in this file.
 
 ### Alterado
 
+- **Transações aninhadas.** O `runInTransaction` passa a respeitar `options.db`, e o `execInTransaction` também aninha: quando `db` já é uma transação, uma transação aninhada (savepoint) é aberta dentro dela. Um erro no callback aninhado desfaz só o savepoint, e uma aninhada que terminou ainda sofre rollback se a externa falhar. O `isolationLevel` é ignorado numa aninhada (vale o nível da externa), e o `timeoutMs` continua valendo
 - A peer dependency `vsrepo` foi atualizada para a `3.0.0-dev.9`, que repassa o `adapterOptions` a toda chamada que faz ao adapter
 
 ### Corrigido

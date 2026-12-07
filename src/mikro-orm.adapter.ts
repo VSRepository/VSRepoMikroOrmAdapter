@@ -18,7 +18,7 @@ import {
 import { MikroOrmConfig, MikroOrmGlobalConfig, MikroOrmLockMode } from "./types/mikro-orm-config.type.js";
 import { MikroOrmProvider } from "./types/mikro-orm-provider.type.js";
 import { resolveProvider } from "./resolvers/resolve-provider.resolver.js";
-import { resolveIsolationLevel } from "./resolvers/isolation-level.resolver.js";
+import { runMikroOrmTransaction } from "./utils/run-transaction.util.js";
 import { mapMikroOrmError } from "./resolvers/map-mikro-orm-error.resolver.js";
 import { parseMikroOrmWhere, WhereParserOptions } from "./parsers/where.parser.js";
 import { parseMikroOrmOrderBy } from "./parsers/order-by.parser.js";
@@ -39,6 +39,7 @@ import {
     RestrictMikroOrmMethodOptions,
     SimpleMikroOrmMethodOptions,
 } from "./types/mikro-orm-method-options.type.js";
+import { MikroOrmTypes } from "./types/mikro-orm-types.type.js";
 
 /**
  * @publicApi
@@ -104,21 +105,16 @@ export class VSRepoMikroOrmAdapter<
         this.globalConfig = globalConfig;
     }
 
+    /**
+     * Abre uma transação direto de um `EntityManager`, sem precisar de uma instância do adapter. Quando `db` já é
+     * uma transação, abre uma transação aninhada (um savepoint) dentro dela.
+     */
     static override async execInTransaction<R>(
-        em: SqlEntityManager,
+        db: SqlEntityManager,
         fn: (tx: SqlEntityManager) => Promise<R>,
-        options?: VSRepoTransactionOptions,
+        options?: Omit<VSRepoTransactionOptions<MikroOrmTypes>, "db">,
     ): Promise<R> {
-        const signal = options?.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined;
-
-        try {
-            return await em.transactional(fn, {
-                isolationLevel: options?.isolationLevel && resolveIsolationLevel(options.isolationLevel),
-                signal,
-            });
-        } catch (error) {
-            throw mapMikroOrmError(error, "execInTransaction", signal);
-        }
+        return await runMikroOrmTransaction(db, fn, options, "execInTransaction");
     }
 
     private getQuotedColumnName(propertyName: any): string {
@@ -379,18 +375,21 @@ export class VSRepoMikroOrmAdapter<
         return await this.readOneByPk(tx, this.pkOf(written), read, scope);
     }
 
-    async runInTransaction<R>(fn: (tx: Em) => Promise<R>, options?: VSRepoTransactionOptions): Promise<R> {
-        const signal = options?.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined;
+    /**
+     * Roda `fn` numa transação. `options.db` escolhe onde ela é aberta (padrão: o `EntityManager` do adapter): se
+     * for uma transação já aberta (o `tx` de outro `runInTransaction`), abre uma transação aninhada (savepoint).
+     */
+    async runInTransaction<R>(
+        fn: (tx: Em) => Promise<R>,
+        options?: VSRepoTransactionOptions<MikroOrmTypes>,
+    ): Promise<R> {
+        const { db, ...transactionOptions } = options ?? {};
 
-        return await this.withErrorMapping(
+        return await runMikroOrmTransaction(
+            db ?? this.em,
+            fn as (tx: SqlEntityManager) => Promise<R>,
+            transactionOptions,
             "runInTransaction",
-            async () => {
-                return await this.em.transactional(fn, {
-                    isolationLevel: options?.isolationLevel && resolveIsolationLevel(options.isolationLevel),
-                    signal,
-                });
-            },
-            signal,
         );
     }
 

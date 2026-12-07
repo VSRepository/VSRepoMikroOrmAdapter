@@ -37,6 +37,7 @@ Implementação de `VSRepoAdapter` para o [VSRepository v3](https://github.com/V
 - [Métodos atômicos e de agregação](#métodos-atômicos-e-de-agregação)
 - [Limitações por provider](#limitações-por-provider)
 - [Transações](#transações)
+    - [Transações aninhadas](#transações-aninhadas)
     - [Iniciando uma transação sem uma instância do adapter (`execInTransaction`)](#iniciando-uma-transação-sem-uma-instância-do-adapter-execintransaction)
     - [Locks no `updateManyReturning` e no `deleteManyReturning`](#locks-no-updatemanyreturning-e-no-deletemanyreturning)
 - [`adapterOptions`](#adapteroptions)
@@ -332,9 +333,37 @@ await userRepository.transaction(
 
 O `timeoutMs` aborta a transação por um `AbortSignal` e aparece como um erro `TIMEOUT`.
 
+### Transações aninhadas
+
+O `runInTransaction` (e o `repository.transaction`) aceita `db`: o `EntityManager` em que a transação é aberta (por padrão, o do adapter). Quando `db` **já é uma transação** — o `tx` de um callback externo —, uma **transação aninhada** é aberta dentro dela, como um savepoint (`SAVEPOINT`):
+
+```typescript
+await userRepository.transaction(async tx => {
+    await userRepository.save(user, { db: tx });
+
+    try {
+        await userRepository.transaction(
+            async inner => {
+                await auditLogRepository.create({ action: "user.save" }, { db: inner });
+                await notificationRepository.create({ userId: user.id }, { db: inner });
+            },
+            { db: tx },
+        );
+    } catch {
+        // Só a transação aninhada sofreu rollback (até o savepoint): o `user` continua fazendo parte do `tx`.
+    }
+});
+```
+
+- Se o callback aninhado lançar um erro, só as escritas dele sofrem rollback. A transação externa segue aberta e utilizável; se você deixar o erro subir, a externa também sofre rollback.
+- Se o callback aninhado terminar, o savepoint é liberado, mas nada é persistido até a transação externa dar commit: se a externa falhar depois, as escritas da aninhada sofrem rollback junto com ela.
+- Dá para aninhar quantos níveis precisar, e um `db` que **não** está numa transação simplesmente abre uma transação comum.
+- O `isolationLevel` é ignorado numa transação aninhada (um savepoint não consegue mudá-lo), então vale o nível da externa. O `timeoutMs` continua valendo para a aninhada.
+- O mesmo vale para o [`execInTransaction`](#iniciando-uma-transação-sem-uma-instância-do-adapter-execintransaction) estático quando ele recebe uma transação.
+
 ### Iniciando uma transação sem uma instância do adapter (`execInTransaction`)
 
-O `runInTransaction` (e o `repository.transaction`) é um método de instância — ele sempre abre a transação no `EntityManager` com que o adapter foi criado. Quando você não tem uma instância de adapter/repositório à mão, use o `execInTransaction` **estático**, que recebe o `EntityManager` explicitamente:
+O `runInTransaction` (e o `repository.transaction`) é um método de instância — ele abre a transação no `EntityManager` com que o adapter foi criado, a menos que você passe outro em `db`. Quando você não tem uma instância de adapter/repositório à mão, use o `execInTransaction` **estático**, que recebe o `EntityManager` explicitamente (ou uma transação, para aninhar dentro dela):
 
 ```typescript
 import { MikroOrmAdapter } from "@vsrepo/mikro-orm-adapter";
@@ -433,7 +462,7 @@ O adapter usa o `VSLogger` (do `vsrepo`) internamente. Defina o `logLevel` para 
 
 ## Requisitos
 
-- `vsrepo` ^3.0.0-dev.8
+- `vsrepo` ^3.0.0-dev.9
 - `@mikro-orm/sql` ^7.2.12 (e um driver, como o `@mikro-orm/postgresql`)
 - Node.js `>=22`
 - Um banco PostgreSQL, MySQL, MariaDB, SQLite, SQL Server ou Oracle

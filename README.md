@@ -37,6 +37,7 @@
 - [Atomic and aggregation methods](#atomic-and-aggregation-methods)
 - [Provider-specific limitations](#provider-specific-limitations)
 - [Transactions](#transactions)
+    - [Nested transactions](#nested-transactions)
     - [Starting a transaction without an adapter instance (`execInTransaction`)](#starting-a-transaction-without-an-adapter-instance-execintransaction)
     - [Locks in `updateManyReturning` and `deleteManyReturning`](#locks-in-updatemanyreturning-and-deletemanyreturning)
 - [`adapterOptions`](#adapteroptions)
@@ -332,9 +333,37 @@ await userRepository.transaction(
 
 `timeoutMs` aborts the transaction through an `AbortSignal` and surfaces as a `TIMEOUT` error.
 
+### Nested transactions
+
+`runInTransaction` (and `repository.transaction`) accepts `db`: the `EntityManager` the transaction is opened on (the adapter's one by default). When `db` is **already a transaction** — the `tx` of an outer callback — a **nested transaction** is opened inside it, as a save point (`SAVEPOINT`):
+
+```typescript
+await userRepository.transaction(async tx => {
+    await userRepository.save(user, { db: tx });
+
+    try {
+        await userRepository.transaction(
+            async inner => {
+                await auditLogRepository.create({ action: "user.save" }, { db: inner });
+                await notificationRepository.create({ userId: user.id }, { db: inner });
+            },
+            { db: tx },
+        );
+    } catch {
+        // Only the nested transaction was rolled back (to its save point): `user` is still part of `tx`.
+    }
+});
+```
+
+- If the nested callback throws, only its writes are rolled back. The outer transaction stays open and usable; if you let the error go up, the outer one rolls back too.
+- If the nested callback ends, its save point is released, but nothing is persisted until the outer transaction commits: if the outer one fails afterwards, the nested writes are rolled back with it.
+- Nesting can go as deep as you need, and a `db` that is **not** in a transaction simply opens a regular one.
+- `isolationLevel` is ignored in a nested transaction (a save point can't change it), so the outer transaction's level applies. `timeoutMs` still applies to the nested transaction.
+- The same applies to the static [`execInTransaction`](#starting-a-transaction-without-an-adapter-instance-execintransaction) when it receives a transaction.
+
 ### Starting a transaction without an adapter instance (`execInTransaction`)
 
-`runInTransaction` (and `repository.transaction`) is an instance method — it always opens the transaction on the `EntityManager` the adapter was built with. When you don't have an adapter/repository instance at hand, use the **static** `execInTransaction`, which takes the `EntityManager` explicitly:
+`runInTransaction` (and `repository.transaction`) is an instance method — it opens the transaction on the `EntityManager` the adapter was built with, unless you pass another one in `db`. When you don't have an adapter/repository instance at hand, use the **static** `execInTransaction`, which takes the `EntityManager` explicitly (or a transaction, to nest inside it):
 
 ```typescript
 import { MikroOrmAdapter } from "@vsrepo/mikro-orm-adapter";
@@ -433,7 +462,7 @@ The adapter uses `VSLogger` (from `vsrepo`) internally. Set `logLevel` to contro
 
 ## Requirements
 
-- `vsrepo` ^3.0.0-dev.8
+- `vsrepo` ^3.0.0-dev.9
 - `@mikro-orm/sql` ^7.2.12 (and a driver, such as `@mikro-orm/postgresql`)
 - Node.js `>=22`
 - A PostgreSQL, MySQL, MariaDB, SQLite, SQL Server or Oracle database
