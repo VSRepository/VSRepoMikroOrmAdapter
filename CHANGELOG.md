@@ -6,6 +6,24 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **`create` with a primary key already loaded in the `EntityManager`.** Calling `create` twice with the same id in the same `EntityManager` (or after loading that record) used to succeed silently: Mikro ORM's `em.create` merged the data into the managed entity, no `INSERT` ran, and the returned entity differed from the database. It now fails with `UNIQUE_CONSTRAINT_VIOLATION`, like it already did with `select`/`relations` or from a new `EntityManager`. The same check runs before the `create` of `upsert` when the `where` finds nothing (before, an `upsert` whose `create` carried an id already loaded returned success without writing). Uninitialized references are handled separately (next item)
+- **`create`, `upsert` and `save` over a record that only exists as an uninitialized reference (`em.getReference`).** Mikro ORM reused the reference and only had its primary key as the snapshot, so the `flush` ran an `UPDATE` that matched no row: the call returned success and nothing was written (with a `version` column, it failed with an optimistic lock error). The reference is now written as a new record: it is the same instance that whoever referenced it still holds, it runs the create hooks and defaults, and it sets the version. If the row already exists, the `INSERT` fails with `UNIQUE_CONSTRAINT_VIOLATION`
+
+---
+
+## [Unreleased] (Português)
+
+### Corrigido
+
+- **`create` com uma chave primária já carregada no `EntityManager`.** Chamar `create` duas vezes com o mesmo id no mesmo `EntityManager` (ou depois de carregar esse registro) passava em silêncio: o `em.create` do Mikro ORM fazia merge dos dados na entidade gerida, nenhum `INSERT` rodava e a entidade devolvida ficava diferente do banco. Agora falha com `UNIQUE_CONSTRAINT_VIOLATION`, como já acontecia com `select`/`relations` ou a partir de um `EntityManager` novo. A mesma checagem roda antes do `create` do `upsert` quando o `where` não acha nada (antes, um `upsert` cujo `create` trazia um id já carregado devolvia sucesso sem gravar). Referências não inicializadas são tratadas à parte (item seguinte)
+- **`create`, `upsert` e `save` sobre um registro que só existe como referência não inicializada (`em.getReference`).** O Mikro ORM reaproveitava a referência e só tinha a chave primária como snapshot, então o `flush` rodava um `UPDATE` que não achava linha: a chamada devolvia sucesso e nada era gravado (com coluna de `version`, falhava com erro de lock otimista). Agora a referência é gravada como registro novo: é a mesma instância que quem a referenciou continua segurando, roda os hooks e defaults de criação e define a versão. Se a linha já existir, o `INSERT` falha com `UNIQUE_CONSTRAINT_VIOLATION`
+
+---
+
 ## [0.1.1] - 2026-12-07
 
 ### Added
