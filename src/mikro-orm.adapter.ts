@@ -32,7 +32,7 @@ import {
     ResolvedAdapterOptions,
     resolveAdapterOptions,
 } from "./resolvers/adapter-options.resolver.js";
-import { EntityMetadata, EntityName, EntityProperty, LockMode, raw, SqlEntityManager } from "@mikro-orm/sql";
+import { EntityMetadata, EntityName, EntityProperty, helper, LockMode, raw, SqlEntityManager } from "@mikro-orm/sql";
 import {
     MikroOrmMethodOptions,
     MikroOrmQueryOptions,
@@ -235,6 +235,51 @@ export class VSRepoMikroOrmAdapter<
     /** Opções do `em.create`: o `schema` do `adapterOptions`, para a entidade ser persistida no schema pedido. */
     private createOptions(scope: Record<string, unknown>): { schema: string } | undefined {
         return typeof scope.schema === "string" ? { schema: scope.schema } : undefined;
+    }
+
+    /**
+     * Cria a entidade com `em.create` garantindo que ela vire um `INSERT`. Quando já existe uma entidade com a PK
+     * no identity map, o `em.create` não cria nada: reaproveita a que está lá e faz merge dos dados. Dois casos:
+     *
+     * - Entidade carregada: o merge não gera `INSERT` e o duplicado passaria em silêncio (e a entidade devolvida
+     *   ficaria diferente do banco). Falha aqui com `UNIQUE_CONSTRAINT_VIOLATION`, como o banco falharia.
+     * - Referência não inicializada (`getReference`): ela não prova que o registro existe, e é comum criar o
+     *   registro que já foi referenciado por outro. Mas o `em.create` a reaproveita com o snapshot só da PK, então
+     *   o `flush` gera um `UPDATE` que não acha linha nenhuma e nada é gravado. Aqui o snapshot é descartado, e a
+     *   mesma instância (que quem a referenciou continua segurando) é gravada como nova. Se a linha já existir, o
+     *   banco rejeita o `INSERT` como em qualquer duplicado.
+     */
+    private createEntity(
+        operation: string,
+        tx: Em,
+        data: Record<string, unknown>,
+        scope: Record<string, unknown>,
+    ): Entity {
+        const pk = data[this.pkName];
+
+        const managed =
+            pk === undefined || pk === null
+                ? undefined
+                : tx
+                      .getUnitOfWork()
+                      .getById(this.entity, pk, typeof scope.schema === "string" ? scope.schema : undefined);
+
+        if (managed && helper(managed).__initialized) {
+            throw new VSRepoAdapterError(
+                `'${operation}' failed: an entity '${this.entityMetadata.className}' with ${this.pkName} ` +
+                    `'${typeof pk === "object" ? JSON.stringify(pk) : String(pk as any)}' ` +
+                    `is already managed by this EntityManager, so a duplicate would be merged instead of inserted`,
+                AdapterErrorCode.UNIQUE_CONSTRAINT_VIOLATION,
+                null,
+            );
+        }
+
+        const entity = tx.create(this.entity, data as any, this.createOptions(scope));
+
+        // Sem snapshot, o UnitOfWork trata a entidade como nova (INSERT, hooks `beforeCreate`/`onCreate`, versão).
+        if (managed) helper(entity).__originalEntityData = undefined;
+
+        return entity;
     }
 
     private notFound(): VSRepoAdapterError {
@@ -553,7 +598,7 @@ export class VSRepoMikroOrmAdapter<
 
                         entity = tx.assign(existing, data, { ignoreUndefined: true });
                     } else {
-                        entity = tx.create(this.entity, data, this.createOptions(scope));
+                        entity = this.createEntity("save", tx, data, scope);
                     }
 
                     await tx.flush();
@@ -599,7 +644,7 @@ export class VSRepoMikroOrmAdapter<
                     async tx => {
                         this.debug(() => ["Creating a record:", { read }]);
 
-                        const entity = tx.create(this.entity, obj as any, this.createOptions(scope));
+                        const entity = this.createEntity("create", tx, obj as Record<string, unknown>, scope);
 
                         await tx.flush();
 
@@ -968,7 +1013,7 @@ export class VSRepoMikroOrmAdapter<
 
                         const entity = existing
                             ? tx.assign(existing, update as any, { ignoreUndefined: true })
-                            : tx.create(this.entity, create as any, this.createOptions(scope));
+                            : this.createEntity("upsert", tx, create as Record<string, unknown>, scope);
 
                         await tx.flush();
 
