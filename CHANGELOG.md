@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `@mikro-orm/sql` peer dependency updated to `^7.2.13`
+
 ### Fixed
 
 - **`create` with a primary key already loaded in the `EntityManager`.** Calling `create` twice with the same id in the same `EntityManager` (or after loading that record) used to succeed silently: Mikro ORM's `em.create` merged the data into the managed entity, no `INSERT` ran, and the returned entity differed from the database. It now fails with `UNIQUE_CONSTRAINT_VIOLATION`, like it already did with `select`/`relations` or from a new `EntityManager`. The same check runs before the `create` of `upsert` when the `where` finds nothing (before, an `upsert` whose `create` carried an id already loaded returned success without writing). Uninitialized references are handled separately (next item)
@@ -16,6 +20,10 @@ All notable changes to this project will be documented in this file.
 ---
 
 ## [Unreleased] (Português)
+
+### Alterado
+
+- A peer dependency `@mikro-orm/sql` foi atualizada para a `^7.2.13`
 
 ### Corrigido
 
