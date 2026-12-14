@@ -1,6 +1,5 @@
 import {
     AdapterErrorCode,
-    CountResult,
     DeepPartial,
     NumericKeys,
     Ordering,
@@ -660,10 +659,10 @@ export class VSRepoMikroOrmAdapter<
     async createMany(
         objs: DeepPartial<Entity>[],
         options?: WithIgnoreConflicts<RestrictMikroOrmMethodOptions<Entity>>,
-    ): Promise<CountResult> {
+    ): Promise<number> {
         return await this.withErrorMapping("createMany", async () => {
             if (objs.length === 0) {
-                return { count: 0 };
+                return 0;
             }
 
             const em: Em = options?.db ?? this.em;
@@ -685,7 +684,7 @@ export class VSRepoMikroOrmAdapter<
 
             const result = await qb.execute("run");
 
-            return { count: result.affectedRows };
+            return result.affectedRows;
         });
     }
 
@@ -773,10 +772,7 @@ export class VSRepoMikroOrmAdapter<
         });
     }
 
-    async deleteMany(
-        where: VSRepoWhere<Entity>,
-        options?: RestrictMikroOrmMethodOptions<Entity>,
-    ): Promise<CountResult> {
+    async deleteMany(where: VSRepoWhere<Entity>, options?: RestrictMikroOrmMethodOptions<Entity>): Promise<number> {
         return await this.withErrorMapping("deleteMany", async () => {
             const em: Em = options?.db ?? this.em;
 
@@ -786,7 +782,7 @@ export class VSRepoMikroOrmAdapter<
 
             const result = await em.nativeDelete(this.entity, mikroWhere, pickScopeOptions(options?.adapterOptions));
 
-            return { count: result };
+            return result;
         });
     }
 
@@ -883,7 +879,7 @@ export class VSRepoMikroOrmAdapter<
         where: VSRepoWhere<Entity>,
         obj: DeepPartial<Entity>,
         options?: RestrictMikroOrmMethodOptions<Entity>,
-    ): Promise<CountResult> {
+    ): Promise<number> {
         return await this.withErrorMapping("updateMany", async () => {
             const em: Em = options?.db ?? this.em;
 
@@ -898,7 +894,7 @@ export class VSRepoMikroOrmAdapter<
                 pickScopeOptions(options?.adapterOptions),
             );
 
-            return { count: result };
+            return result;
         });
     }
 
@@ -1125,7 +1121,7 @@ export class VSRepoMikroOrmAdapter<
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
         options: RestrictMikroOrmMethodOptions<Entity> | undefined,
-    ): Promise<CountResult> {
+    ): Promise<number> {
         const methodName = `${VSRepoMikroOrmAdapter.atomicOperationNames[operation]}Many`;
 
         return await this.withErrorMapping(methodName, async () => {
@@ -1141,7 +1137,7 @@ export class VSRepoMikroOrmAdapter<
                 pickScopeOptions(options?.adapterOptions),
             );
 
-            return { count: result };
+            return result;
         });
     }
 
@@ -1150,7 +1146,7 @@ export class VSRepoMikroOrmAdapter<
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
         options?: RestrictMikroOrmMethodOptions<Entity>,
-    ): Promise<CountResult> {
+    ): Promise<number> {
         return await this.atomicUpdateMany("+", field, value, where, options);
     }
 
@@ -1159,7 +1155,7 @@ export class VSRepoMikroOrmAdapter<
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
         options?: RestrictMikroOrmMethodOptions<Entity>,
-    ): Promise<CountResult> {
+    ): Promise<number> {
         return await this.atomicUpdateMany("-", field, value, where, options);
     }
 
@@ -1168,7 +1164,7 @@ export class VSRepoMikroOrmAdapter<
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
         options?: RestrictMikroOrmMethodOptions<Entity>,
-    ): Promise<CountResult> {
+    ): Promise<number> {
         return await this.atomicUpdateMany("*", field, value, where, options);
     }
 
@@ -1177,7 +1173,7 @@ export class VSRepoMikroOrmAdapter<
         value: NonNullable<UnwrapReference<Entity[K]>>,
         where: VSRepoWhere<Entity>,
         options?: RestrictMikroOrmMethodOptions<Entity>,
-    ): Promise<CountResult> {
+    ): Promise<number> {
         return await this.atomicUpdateMany("/", field, value, where, options);
     }
 

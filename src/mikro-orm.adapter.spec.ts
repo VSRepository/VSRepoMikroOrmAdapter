@@ -274,9 +274,9 @@ describe("methods that receive a where", () => {
     });
 
     it("should updateMany, deleteMany and the increments with the where", async () => {
-        expect(await bookRepo().updateMany({ pages: { lt: 25 } }, { pages: 1 })).toEqual({ count: 2 });
-        expect(await bookRepo().incrementMany("pages", 1, { pages: 1 })).toEqual({ count: 2 });
-        expect(await bookRepo().deleteMany({ pages: 2 })).toEqual({ count: 2 });
+        expect(await bookRepo().updateMany({ pages: { lt: 25 } }, { pages: 1 })).toEqual(2);
+        expect(await bookRepo().incrementMany("pages", 1, { pages: 1 })).toEqual(2);
+        expect(await bookRepo().deleteMany({ pages: 2 })).toEqual(2);
         expect(await bookRepo().count()).toBe(4);
     });
 
@@ -296,8 +296,8 @@ describe("methods that receive a where", () => {
     });
 
     it("should deleteMany and updateMany with a where on a relation", async () => {
-        expect(await bookRepo().updateMany({ author: { _with: { name: "Bob" } } }, { pages: 1 })).toEqual({ count: 1 });
-        expect(await bookRepo().deleteMany({ author: { _with: { name: "Bob" } } })).toEqual({ count: 1 });
+        expect(await bookRepo().updateMany({ author: { _with: { name: "Bob" } } }, { pages: 1 })).toEqual(1);
+        expect(await bookRepo().deleteMany({ author: { _with: { name: "Bob" } } })).toEqual(1);
     });
 
     it("should aggregate with and without where", async () => {

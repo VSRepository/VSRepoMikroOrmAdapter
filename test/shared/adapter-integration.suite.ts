@@ -523,9 +523,7 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                         { title: "B1", pages: 1 },
                         { title: "B2", pages: 2 },
                     ]),
-                ).toEqual({
-                    count: 2,
-                });
+                ).toEqual(2);
                 expect(await books().count()).toBe(8);
             });
 
@@ -563,7 +561,7 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                 };
 
                 it("should keep every value with createMany", async () => {
-                    expect(await books().createMany(await rowsWithDifferentKeys())).toEqual({ count: 3 });
+                    expect(await books().createMany(await rowsWithDifferentKeys())).toEqual(3);
 
                     await expectEveryValueSaved();
                 });
@@ -582,7 +580,7 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                         ignoreConflicts: true,
                     });
 
-                    expect(result).toEqual({ count: 1 });
+                    expect(result).toEqual(1);
                     expect(namesOf(await authors().findMany())).toEqual(["Ana", "Bob", "Cy", "Dan"]);
                 },
             );
@@ -608,17 +606,15 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
             );
 
             it("should updateMany, deleteMany and report the counts", async () => {
-                expect(await books().updateMany({ pages: { lt: 25 } }, { pages: 1 })).toEqual({ count: 2 });
-                expect(await books().updateMany({ title: "nope" }, { pages: 1 })).toEqual({ count: 0 });
-                expect(await books().deleteMany({ pages: 1 })).toEqual({ count: 2 });
+                expect(await books().updateMany({ pages: { lt: 25 } }, { pages: 1 })).toEqual(2);
+                expect(await books().updateMany({ title: "nope" }, { pages: 1 })).toEqual(0);
+                expect(await books().deleteMany({ pages: 1 })).toEqual(2);
                 expect(await books().count()).toBe(4);
             });
 
             it("should updateMany and deleteMany with a where on a relation", async () => {
-                expect(await books().updateMany({ author: { _with: { name: "Bob" } } }, { pages: 1 })).toEqual({
-                    count: 1,
-                });
-                expect(await books().deleteMany({ author: { _with: { name: "Bob" } } })).toEqual({ count: 1 });
+                expect(await books().updateMany({ author: { _with: { name: "Bob" } } }, { pages: 1 })).toEqual(1);
+                expect(await books().deleteMany({ author: { _with: { name: "Bob" } } })).toEqual(1);
             });
 
             it("should updateManyReturning the matching records", async () => {
@@ -671,10 +667,10 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
             it("should apply the operations to many records", async () => {
                 const sale = { title: { startsWith: "Sale" } };
 
-                expect(await books().incrementMany("pages", 1, sale)).toEqual({ count: 2 });
-                expect(await books().decrementMany("pages", 1, sale)).toEqual({ count: 2 });
-                expect(await books().multiplyMany("pages", 2, sale)).toEqual({ count: 2 });
-                expect(await books().divideMany("pages", 2, sale)).toEqual({ count: 2 });
+                expect(await books().incrementMany("pages", 1, sale)).toEqual(2);
+                expect(await books().decrementMany("pages", 1, sale)).toEqual(2);
+                expect(await books().multiplyMany("pages", 2, sale)).toEqual(2);
+                expect(await books().divideMany("pages", 2, sale)).toEqual(2);
                 expect((await books().findMany(sale)).map(b => b.pages).sort((a, b) => a - b)).toEqual([20, 30]);
             });
 
