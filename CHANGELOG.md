@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ---
 
-## [Unreleased]
+## [0.1.2] - 2026-12-13
 
 ### Changed
 
@@ -21,7 +21,7 @@ All notable changes to this project will be documented in this file.
 
 ---
 
-## [Unreleased] (Português)
+## [0.1.2] - 2026-12-13 (Português)
 
 ### Alterado
 
