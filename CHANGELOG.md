@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- **Breaking: the `*Many` write methods now return `number`.** `createMany`, `updateMany`, `deleteMany`, `incrementMany`, `decrementMany`, `multiplyMany` and `divideMany` return the count of affected rows directly, instead of a `CountResult` (`{ count }`), following the `vsrepo` `3.0.0-dev.10` contract (`CountResult` is no longer imported)
+- `vsrepo` peer dependency updated to `^3.0.0-dev.10`
 - `@mikro-orm/sql` peer dependency updated to `^7.2.13`
 
 ### Fixed
@@ -23,6 +25,8 @@ All notable changes to this project will be documented in this file.
 
 ### Alterado
 
+- **Breaking: os métodos de escrita `*Many` agora retornam `number`.** `createMany`, `updateMany`, `deleteMany`, `incrementMany`, `decrementMany`, `multiplyMany` e `divideMany` retornam a contagem de linhas afetadas diretamente, em vez de um `CountResult` (`{ count }`), seguindo o contrato do `vsrepo` `3.0.0-dev.10` (o `CountResult` não é mais importado)
+- A peer dependency `vsrepo` foi atualizada para a `^3.0.0-dev.10`
 - A peer dependency `@mikro-orm/sql` foi atualizada para a `^7.2.13`
 
 ### Corrigido

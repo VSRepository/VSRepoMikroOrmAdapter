@@ -212,7 +212,7 @@ describe("adapterOptions: lock otimista (lockMode OPTIMISTIC + lockVersion)", ()
 
         expect(await docs().count({}, { adapterOptions })).toBe(1);
         expect(await docs().exists({}, { adapterOptions })).toBe(true);
-        expect((await docs().updateMany({}, { title: "b" }, { adapterOptions })).count).toBe(1);
+        expect(await docs().updateMany({}, { title: "b" }, { adapterOptions })).toBe(1);
         expect((await docs().create({ title: "c" }, { adapterOptions })).title).toBe("c");
     });
 });
@@ -319,10 +319,10 @@ describe("adapterOptions: escopo (filters, schema, connectionType, logging, ...)
         await seed();
         const adapterOptions = { filters: { visible: false } };
 
-        expect((await docs().updateMany({}, { title: "t" })).count).toBe(1);
-        expect((await docs().updateMany({}, { title: "t" }, { adapterOptions })).count).toBe(2);
-        expect((await docs().incrementMany("id" as any, 0 as any, {}, { adapterOptions })).count).toBe(2);
-        expect((await docs().deleteMany({}, { adapterOptions })).count).toBe(2);
+        expect(await docs().updateMany({}, { title: "t" })).toBe(1);
+        expect(await docs().updateMany({}, { title: "t" }, { adapterOptions })).toBe(2);
+        expect(await docs().incrementMany("id" as any, 0 as any, {}, { adapterOptions })).toBe(2);
+        expect(await docs().deleteMany({}, { adapterOptions })).toBe(2);
     });
 
     it("should find and change a record hidden by a filter and read it back with the same filters", async () => {

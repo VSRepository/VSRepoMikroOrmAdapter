@@ -272,7 +272,7 @@ A coleção (ou referência) é alterada no lugar e devolvida, então o próximo
 O adapter implementa os 12 métodos abstratos para os quais `increment`/`decrement`/`multiply`/`divide`, as versões `*Many` deles, e `sum`/`average`/`min`/`max` do `VSRepository` delegam.
 
 - `incrementOne`/`decrementOne`/`multiplyOne`/`divideOne` escrevem uma expressão SQL (`coluna = coluna + ?`), então a operação é avaliada **no servidor** contra o valor _atual_ da linha, não como um fetch-then-save no cliente.
-- `incrementMany`/`decrementMany`/`multiplyMany`/`divideMany` aplicam a mesma expressão em **todo** registro que casa com o `where`, num `UPDATE` nativo, e retornam um `{ count }`.
+- `incrementMany`/`decrementMany`/`multiplyMany`/`divideMany` aplicam a mesma expressão em **todo** registro que casa com o `where`, num `UPDATE` nativo, e retornam a contagem de linhas afetadas como um `number` (assim como `createMany`, `updateMany` e `deleteMany`).
 - `sum`/`average`/`min`/`max` rodam uma query de agregação nos registros que casam com um `where` opcional. Retornam `number | null` — `null` num conjunto vazio, como no SQL.
 - O campo precisa mapear para uma única coluna, senão lançam `NOT_SUPPORTED`; um campo desconhecido lança `FIELD_NOT_FOUND`.
 
@@ -462,7 +462,7 @@ O adapter usa o `VSLogger` (do `vsrepo`) internamente. Defina o `logLevel` para 
 
 ## Requisitos
 
-- `vsrepo` ^3.0.0-dev.9
-- `@mikro-orm/sql` ^7.2.12 (e um driver, como o `@mikro-orm/postgresql`)
+- `vsrepo` ^3.0.0-dev.10
+- `@mikro-orm/sql` ^7.2.13 (e um driver, como o `@mikro-orm/postgresql`)
 - Node.js `>=22`
 - Um banco PostgreSQL, MySQL, MariaDB, SQLite, SQL Server ou Oracle
