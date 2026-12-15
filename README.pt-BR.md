@@ -105,7 +105,7 @@ Na construção, o adapter lê o metadata da entidade e resolve o provider do ba
 | Opção                   | O que faz                                                                                                                                                                                                                                                                                                 |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `escapeLikeWildcards`   | Escapa `%`, `_` e `\` no valor de `contains`, `startsWith` e `endsWith`, para que sejam comparados literalmente (`contains: "100%"` só acha textos com o caractere `%`). O `like` nunca é escapado; para ele, use o helper exportado `escapeLikePattern`. Veja as [limitações](#limitações-por-provider). |
-| `manyReturningLockMode` | Lock mode da query que seleciona as linhas no `updateManyReturning` e no `deleteManyReturning`. Veja [Locks](#locks-no-updatemanyreturning-e-no-deletemanyreturning). `LockMode.OPTIMISTIC` não é aceito.                                                                                                 |
+| `manyReturningLockMode` | Lock mode da query que seleciona as linhas no `updateManyReturning`, no `deleteManyReturning` e nos métodos numéricos `*ManyReturning`. Veja [Locks](#locks-no-updatemanyreturning-e-no-deletemanyreturning). `LockMode.OPTIMISTIC` não é aceito.                                                         |
 | `logLevel`              | Nível mínimo de log do `VSLogger` do adapter. Veja [Logging](#logging).                                                                                                                                                                                                                                   |
 
 ## Config global
@@ -194,19 +194,20 @@ O que vale saber:
 
 ### Como cada método de escrita funciona
 
-| Método                                               | Como escreve                                                                                                                                                                                                                                           |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `create` / `save` / `saveMany` / `update` / `upsert` | Pela Unit of Work: `em.create` ou `em.assign` seguido de `flush`, numa transação. Os dados aninhados de relations seguem as regras do próprio Mikro ORM (cascade, tratamento de `Collection`/`Reference`). Valores `undefined` são ignorados no update |
-| `delete` / `deleteManyReturning`                     | Pela Unit of Work (`remove` + `flush`), então cascades, orphan removal e hooks de ciclo de vida rodam                                                                                                                                                  |
-| `createMany` / `createManyReturning`                 | `INSERT` nativo (query builder / `insertMany`): sem Unit of Work, sem hooks, sem cascade. Só colunas e chaves estrangeiras, não objetos aninhados                                                                                                      |
-| `updateMany` / `deleteMany`                          | `UPDATE`/`DELETE` nativo nas linhas que casam com o `where`: sem Unit of Work, sem hooks, sem cascade                                                                                                                                                  |
-| `updateManyReturning`                                | Seleciona as chaves primárias (com o [lock mode](#locks-no-updatemanyreturning-e-no-deletemanyreturning)), roda um `UPDATE` nativo nelas e relê os registros                                                                                           |
+| Método                                                          | Como escreve                                                                                                                                                                                                                                           |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `create` / `save` / `saveMany` / `update` / `upsert`            | Pela Unit of Work: `em.create` ou `em.assign` seguido de `flush`, numa transação. Os dados aninhados de relations seguem as regras do próprio Mikro ORM (cascade, tratamento de `Collection`/`Reference`). Valores `undefined` são ignorados no update |
+| `delete` / `deleteManyReturning`                                | Pela Unit of Work (`remove` + `flush`), então cascades, orphan removal e hooks de ciclo de vida rodam                                                                                                                                                  |
+| `createMany` / `createManyReturning`                            | `INSERT` nativo (query builder / `insertMany`): sem Unit of Work, sem hooks, sem cascade. Só colunas e chaves estrangeiras, não objetos aninhados                                                                                                      |
+| `updateMany` / `deleteMany`                                     | `UPDATE`/`DELETE` nativo nas linhas que casam com o `where`: sem Unit of Work, sem hooks, sem cascade                                                                                                                                                  |
+| `updateManyReturning`                                           | Seleciona as chaves primárias (com o [lock mode](#locks-no-updatemanyreturning-e-no-deletemanyreturning)), roda um `UPDATE` nativo nelas e relê os registros                                                                                           |
+| `incrementManyReturning` e os outros numéricos `*ManyReturning` | Como o `updateManyReturning`, mas o `UPDATE` nativo escreve uma expressão SQL (`coluna = coluna + ?`): sem Unit of Work, sem hooks                                                                                                                     |
 
 Outras coisas que vale saber:
 
 - O `save` procura o registro pela chave primária: se existe, é atualizado, senão é criado. O `upsert(where, create, update)` acha o registro pelo `where` e depois atualiza ou cria pela Unit of Work — **não** é um `INSERT ... ON CONFLICT` nativo, então um insert concorrente entre os dois passos ainda pode falhar com violação de unicidade.
 - No update, `undefined` é ignorado; para limpar uma coluna nullable, envie `null`.
-- `createManyReturning` e `updateManyReturning` não garantem que os registros retornados sigam a ordem da entrada.
+- `createManyReturning`, `updateManyReturning` e os métodos numéricos `*ManyReturning` não garantem que os registros retornados sigam a ordem da entrada.
 
 ### Atribuindo coleções no update
 
@@ -269,16 +270,18 @@ A coleção (ou referência) é alterada no lugar e devolvida, então o próximo
 
 ## Métodos atômicos e de agregação
 
-O adapter implementa os 12 métodos abstratos para os quais `increment`/`decrement`/`multiply`/`divide`, as versões `*Many` deles, e `sum`/`average`/`min`/`max` do `VSRepository` delegam.
+O adapter implementa os 16 métodos abstratos para os quais `increment`/`decrement`/`multiply`/`divide`, as versões `*Many` e `*ManyReturning` deles, e `sum`/`average`/`min`/`max` do `VSRepository` delegam.
 
 - `incrementOne`/`decrementOne`/`multiplyOne`/`divideOne` escrevem uma expressão SQL (`coluna = coluna + ?`), então a operação é avaliada **no servidor** contra o valor _atual_ da linha, não como um fetch-then-save no cliente.
 - `incrementMany`/`decrementMany`/`multiplyMany`/`divideMany` aplicam a mesma expressão em **todo** registro que casa com o `where`, num `UPDATE` nativo, e retornam a contagem de linhas afetadas como um `number` (assim como `createMany`, `updateMany` e `deleteMany`).
+- `incrementManyReturning`/`decrementManyReturning`/`multiplyManyReturning`/`divideManyReturning` fazem o mesmo e retornam os **registros atualizados** em vez da contagem (`[]` quando nada casa). Eles seguem o `updateManyReturning`: dentro de uma transação, selecionam as chaves primárias dos registros que casam (com o [lock mode](#locks-no-updatemanyreturning-e-no-deletemanyreturning)), rodam o `UPDATE` nativo exatamente nessas chaves e relêem os registros, respeitando `select`/`relations`/`relationsOptions`. Não há `RETURNING` do banco envolvido, então funcionam igual no MySQL, MariaDB, SQL Server e Oracle.
 - `sum`/`average`/`min`/`max` rodam uma query de agregação nos registros que casam com um `where` opcional. Retornam `number | null` — `null` num conjunto vazio, como no SQL.
 - O campo precisa mapear para uma única coluna, senão lançam `NOT_SUPPORTED`; um campo desconhecido lança `FIELD_NOT_FOUND`.
 
 ```typescript
 await productRepository.increment("stock", 10, { id: productId });
 await accountRepository.decrement("balance", 50, { id: accountId });
+const restocked = await productRepository.incrementManyReturning("stock", 10, { active: true }); // Product[]
 
 const total = await productRepository.sum("price"); // number | null
 const avgPrice = await productRepository.average("price", { active: true });
@@ -316,7 +319,7 @@ No Oracle, um `INSERT` em lote montado pelo Mikro ORM só mantém as colunas da 
 **Todo** método aceita `options.db` (um `EntityManager`) e roda a operação nele, em vez de no do adapter — a diferença está em **como** cada um o trata:
 
 - Os métodos que rodam uma única query rodam direto em `options?.db`: entregue a eles um `EntityManager` de transação e a chamada participa dessa transação.
-- Os métodos que escrevem pela Unit of Work ou precisam de mais de uma operação (`save`, `saveMany`, `create`, `update`, `upsert`, `delete`, `updateManyReturning`, `deleteManyReturning`, `createManyReturning`, os atômicos `*One`) passam pelo `runTransactional`: se `options.db` (ou o `EntityManager` do adapter) já está numa transação, ela é reaproveitada; senão, uma nova é aberta e confirmada no final.
+- Os métodos que escrevem pela Unit of Work ou precisam de mais de uma operação (`save`, `saveMany`, `create`, `update`, `upsert`, `delete`, `updateManyReturning`, `deleteManyReturning`, `createManyReturning`, os atômicos `*One` e `*ManyReturning`) passam pelo `runTransactional`: se `options.db` (ou o `EntityManager` do adapter) já está numa transação, ela é reaproveitada; senão, uma nova é aberta e confirmada no final.
 
 ```typescript
 import { VSRepoIsolationLevel } from "vsrepo";
@@ -382,11 +385,11 @@ await MikroOrmAdapter.execInTransaction(
 
 ### Locks no `updateManyReturning` e no `deleteManyReturning`
 
-Os dois métodos primeiro selecionam os registros que serão atualizados/deletados, dentro de uma transação, e depois agem **nesses mesmos registros pela chave primária** — então uma linha inserida depois da seleção nunca é tocada por engano. O `manyReturningLockMode` decide como essa primeira query trava as linhas:
+Esses métodos — e os numéricos `*ManyReturning`, que compartilham o fluxo do `updateManyReturning` — primeiro selecionam os registros que serão atualizados/deletados, dentro de uma transação, e depois agem **nesses mesmos registros pela chave primária** — então uma linha inserida depois da seleção nunca é tocada por engano. O `manyReturningLockMode` decide como essa primeira query trava as linhas:
 
 - `LockMode.PESSIMISTIC_WRITE` (padrão): trava as linhas selecionadas (`FOR UPDATE`), então outras transações não conseguem alterá-las nem removê-las até o fim da transação.
 - `LockMode.PESSIMISTIC_WRITE_OR_FAIL`: como o anterior, mas falha na hora se alguma linha já estiver travada.
-- `LockMode.PESSIMISTIC_PARTIAL_WRITE`: como o anterior, mas pula as linhas que já estão travadas, que então não são atualizadas/deletadas.
+- `LockMode.PESSIMISTIC_PARTIAL_WRITE`: como o anterior, mas pula as linhas que já estão travadas, que então não são atualizadas/deletadas (nem retornadas pelos métodos `*ManyReturning`).
 - `LockMode.NONE`: não trava. Uma linha alterada ou removida por outra transação entre a seleção e o update/delete ainda pode ser atualizada/deletada, ou faltar no resultado.
 
 Bancos sem lock de linha (ex.: SQLite) ignoram o lock. Para garantir que não há problemas de concorrência sem locks, rode o método dentro de um `repository.transaction()` com um nível de isolamento maior e passe `{ db: tx }`.
@@ -411,24 +414,24 @@ await bookRepository.findMany({}, { adapterOptions: { filters: { softDelete: fal
 
 É um único objeto compartilhado por todos os métodos. Cada método respeita os campos que fazem sentido para ele e ignora o resto, então o `VSRepository` pode enviar o mesmo objeto a todas as queries que um método executa (por exemplo, ao `findMany` e ao `count` de um método `findAndCount*`).
 
-| Campo                                           | O que faz                                                                         | Respeitado por                                                                                                                                                                                      |
-| ----------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lockMode` (pessimista)                         | Trava as linhas lidas (`FOR UPDATE`, ...). Exige transação.                       | `findOne`, `findOneOrThrow`, `findMany`, `update`, `delete`, `upsert`, `save`, `saveMany`, `incrementOne`, `decrementOne`, `multiplyOne`, `divideOne`, `updateManyReturning`, `deleteManyReturning` |
-| `lockTableAliases`                              | Tabelas travadas pelo `lockMode`, quando há joins.                                | os mesmos do `lockMode`                                                                                                                                                                             |
-| `lockMode: LockMode.OPTIMISTIC` + `lockVersion` | Falha com `TRANSACTION_CONFLICT` se o registro lido não estiver em `lockVersion`. | `findOne`, `findOneOrThrow`, `update`, `delete`, `upsert`, `save`, `incrementOne`, `decrementOne`, `multiplyOne`, `divideOne`                                                                       |
-| `connectionType`                                | `"read"` roda a query numa réplica de leitura.                                    | `findOne`, `findOneOrThrow`, `findMany`, `count`, `exists`, `sum`, `average`, `min`, `max`                                                                                                          |
-| `disableIdentityMap`, `refresh`                 | Não registra as entidades no identity map / recarrega as que já estão nele.       | `findOne`, `findOneOrThrow`, `findMany`                                                                                                                                                             |
-| `filters`                                       | Liga/desliga filtros do Mikro ORM.                                                | todo método que lê ou escreve registros, inclusive a releitura dos registros escritos                                                                                                               |
-| `schema`                                        | Schema em que a query roda.                                                       | todo método que lê ou escreve registros                                                                                                                                                             |
-| `logging`                                       | Opções de log (ex.: `label`) das queries.                                         | todo método que lê ou escreve registros                                                                                                                                                             |
+| Campo                                           | O que faz                                                                         | Respeitado por                                                                                                                                                                                                                                                                                          |
+| ----------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lockMode` (pessimista)                         | Trava as linhas lidas (`FOR UPDATE`, ...). Exige transação.                       | `findOne`, `findOneOrThrow`, `findMany`, `update`, `delete`, `upsert`, `save`, `saveMany`, `incrementOne`, `decrementOne`, `multiplyOne`, `divideOne`, `updateManyReturning`, `deleteManyReturning`, `incrementManyReturning`, `decrementManyReturning`, `multiplyManyReturning`, `divideManyReturning` |
+| `lockTableAliases`                              | Tabelas travadas pelo `lockMode`, quando há joins.                                | os mesmos do `lockMode`                                                                                                                                                                                                                                                                                 |
+| `lockMode: LockMode.OPTIMISTIC` + `lockVersion` | Falha com `TRANSACTION_CONFLICT` se o registro lido não estiver em `lockVersion`. | `findOne`, `findOneOrThrow`, `update`, `delete`, `upsert`, `save`, `incrementOne`, `decrementOne`, `multiplyOne`, `divideOne`                                                                                                                                                                           |
+| `connectionType`                                | `"read"` roda a query numa réplica de leitura.                                    | `findOne`, `findOneOrThrow`, `findMany`, `count`, `exists`, `sum`, `average`, `min`, `max`                                                                                                                                                                                                              |
+| `disableIdentityMap`, `refresh`                 | Não registra as entidades no identity map / recarrega as que já estão nele.       | `findOne`, `findOneOrThrow`, `findMany`                                                                                                                                                                                                                                                                 |
+| `filters`                                       | Liga/desliga filtros do Mikro ORM.                                                | todo método que lê ou escreve registros, inclusive a releitura dos registros escritos                                                                                                                                                                                                                   |
+| `schema`                                        | Schema em que a query roda.                                                       | todo método que lê ou escreve registros                                                                                                                                                                                                                                                                 |
+| `logging`                                       | Opções de log (ex.: `label`) das queries.                                         | todo método que lê ou escreve registros                                                                                                                                                                                                                                                                 |
 
 `runInTransaction` e `query` ignoram o `adapterOptions`.
 
 ### Locks
 
 - **Lock otimista.** A entidade precisa de uma propriedade `version`. Nos métodos que leem um registro antes de alterá-lo (`update`, `delete`, `upsert`, `save`, os atômicos `*One`), a checagem roda antes da alteração, então uma versão desatualizada nunca escreve. Sem `lockVersion`, o `OPTIMISTIC` só confere que a entidade tem versão.
-- **Lock pessimista.** Exige uma transação aberta; fora dela, a chamada falha com `TRANSACTION_NOT_STARTED`. No `updateManyReturning` e no `deleteManyReturning`, o `lockMode` sobrescreve o [`manyReturningLockMode`](#locks-no-updatemanyreturning-e-no-deletemanyreturning) na chamada.
-- **Combinações inválidas falham antes de tocar no banco:** `lockVersion` sem `lockMode: LockMode.OPTIMISTIC` falha com `INVALID_QUERY`, e `LockMode.OPTIMISTIC` num método que trabalha com mais de um registro (`findMany`, `saveMany`, `updateManyReturning`, `deleteManyReturning`) falha com `NOT_SUPPORTED`.
+- **Lock pessimista.** Exige uma transação aberta; fora dela, a chamada falha com `TRANSACTION_NOT_STARTED`. No `updateManyReturning`, no `deleteManyReturning` e nos métodos numéricos `*ManyReturning`, o `lockMode` sobrescreve o [`manyReturningLockMode`](#locks-no-updatemanyreturning-e-no-deletemanyreturning) na chamada.
+- **Combinações inválidas falham antes de tocar no banco:** `lockVersion` sem `lockMode: LockMode.OPTIMISTIC` falha com `INVALID_QUERY`, e `LockMode.OPTIMISTIC` num método que trabalha com mais de um registro (`findMany`, `saveMany`, `updateManyReturning`, `deleteManyReturning`, os numéricos `*ManyReturning`) falha com `NOT_SUPPORTED`.
 
 ## Erros
 
@@ -462,7 +465,7 @@ O adapter usa o `VSLogger` (do `vsrepo`) internamente. Defina o `logLevel` para 
 
 ## Requisitos
 
-- `vsrepo` ^3.0.0-dev.10
+- `vsrepo` ^3.0.0-dev.11
 - `@mikro-orm/sql` ^7.2.13 (e um driver, como o `@mikro-orm/postgresql`)
 - Node.js `>=22`
 - Um banco PostgreSQL, MySQL, MariaDB, SQLite, SQL Server ou Oracle

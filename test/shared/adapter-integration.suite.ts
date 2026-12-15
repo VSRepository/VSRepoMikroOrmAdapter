@@ -674,6 +674,29 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                 expect((await books().findMany(sale)).map(b => b.pages).sort((a, b) => a - b)).toEqual([20, 30]);
             });
 
+            it("should apply the operations to many records returning them", async () => {
+                const sale = { title: { startsWith: "Sale" } };
+                const pagesOf = (result: Book[]) => result.map(b => b.pages).sort((a, b) => a - b);
+
+                const incremented = await books().incrementManyReturning("pages", 10, sale);
+
+                expect(titlesOf(incremented)).toEqual(["Sale 100% off", "Sale 1000 off"]);
+                expect(pagesOf(incremented)).toEqual([30, 40]);
+                expect(pagesOf(await books().decrementManyReturning("pages", 10, sale))).toEqual([20, 30]);
+                expect(pagesOf(await books().multiplyManyReturning("pages", 2, sale))).toEqual([40, 60]);
+                expect(pagesOf(await books().divideManyReturning("pages", 2, sale))).toEqual([20, 30]);
+                expect(pagesOf(await books().findMany(sale))).toEqual([20, 30]);
+            });
+
+            it("should return [] from the numeric *ManyReturning when nothing matches", async () => {
+                const nope = { title: "nope" };
+
+                expect(await books().incrementManyReturning("pages", 1, nope)).toEqual([]);
+                expect(await books().decrementManyReturning("pages", 1, nope)).toEqual([]);
+                expect(await books().multiplyManyReturning("pages", 2, nope)).toEqual([]);
+                expect(await books().divideManyReturning("pages", 2, nope)).toEqual([]);
+            });
+
             it("should throw NOT_FOUND on a missing record", async () => {
                 expect(await codeOf(books().incrementOne("pages", 1, { title: "nope" }))).toBe(
                     AdapterErrorCode.NOT_FOUND,

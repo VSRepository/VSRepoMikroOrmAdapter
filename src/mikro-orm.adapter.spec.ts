@@ -288,6 +288,30 @@ describe("methods that receive a where", () => {
         expect(await bookRepo().updateManyReturning({ title: "nope" }, { pages: 1 })).toEqual([]);
     });
 
+    it("should increment, decrement, multiply and divide many records returning them", async () => {
+        const sale = { title: { startsWith: "Sale" } };
+        const pagesOf = (books: Book[]) => books.map(b => b.pages).sort((a, b) => a - b);
+
+        const incremented = await bookRepo().incrementManyReturning("pages", 10, sale);
+
+        expect(titles(incremented).sort()).toEqual(["Sale 100% off", "Sale 1000 off"]);
+        expect(pagesOf(incremented)).toEqual([30, 40]);
+        expect(pagesOf(await bookRepo().decrementManyReturning("pages", 10, sale))).toEqual([20, 30]);
+        expect(pagesOf(await bookRepo().multiplyManyReturning("pages", 2, sale))).toEqual([40, 60]);
+        expect(pagesOf(await bookRepo().divideManyReturning("pages", 2, sale))).toEqual([20, 30]);
+        // Os registros devolvidos são os gravados, não uma cópia calculada no cliente.
+        expect(pagesOf(await bookRepo().findMany(sale))).toEqual([20, 30]);
+    });
+
+    it("should return [] from the numeric *ManyReturning when nothing matches", async () => {
+        const nope = { title: "nope" };
+
+        expect(await bookRepo().incrementManyReturning("pages", 1, nope)).toEqual([]);
+        expect(await bookRepo().decrementManyReturning("pages", 1, nope)).toEqual([]);
+        expect(await bookRepo().multiplyManyReturning("pages", 2, nope)).toEqual([]);
+        expect(await bookRepo().divideManyReturning("pages", 2, nope)).toEqual([]);
+    });
+
     it("should deleteManyReturning the matching records", async () => {
         const result = await bookRepo().deleteManyReturning({ pages: { lte: 20 } });
 
@@ -344,7 +368,7 @@ describe("options.db in the write methods", () => {
     });
 });
 
-describe("lock mode of updateManyReturning and deleteManyReturning", () => {
+describe("lock mode of updateManyReturning, deleteManyReturning and the numeric *ManyReturning", () => {
     const lockedFinds = (spy: { mock: { calls: any[][] } }) =>
         spy.mock.calls.filter(call => call[2]?.lockMode !== undefined);
 
@@ -357,11 +381,16 @@ describe("lock mode of updateManyReturning and deleteManyReturning", () => {
 
         await bookRepo().updateManyReturning({ title: { startsWith: "Sale" } }, { pages: 1 });
         await bookRepo().deleteManyReturning({ title: "Orphan" });
+        await bookRepo().incrementManyReturning("pages", 1, { title: "Gamma" });
 
         const calls = lockedFinds(spy);
 
-        expect(calls).toHaveLength(2);
-        expect(calls.map(call => call[2].lockMode)).toEqual([LockMode.PESSIMISTIC_WRITE, LockMode.PESSIMISTIC_WRITE]);
+        expect(calls).toHaveLength(3);
+        expect(calls.map(call => call[2].lockMode)).toEqual([
+            LockMode.PESSIMISTIC_WRITE,
+            LockMode.PESSIMISTIC_WRITE,
+            LockMode.PESSIMISTIC_WRITE,
+        ]);
     });
 
     it("should use the lock mode configured in the constructor", async () => {
@@ -369,10 +398,12 @@ describe("lock mode of updateManyReturning and deleteManyReturning", () => {
 
         await bookRepoWithLock(LockMode.NONE).updateManyReturning({ title: "Gamma" }, { pages: 1 });
         await bookRepoWithLock(LockMode.PESSIMISTIC_WRITE_OR_FAIL).deleteManyReturning({ title: "Orphan" });
+        await bookRepoWithLock(LockMode.NONE).decrementManyReturning("pages", 1, { title: "Gamma" });
 
         expect(lockedFinds(spy).map(call => call[2].lockMode)).toEqual([
             LockMode.NONE,
             LockMode.PESSIMISTIC_WRITE_OR_FAIL,
+            LockMode.NONE,
         ]);
     });
 
@@ -386,6 +417,20 @@ describe("lock mode of updateManyReturning and deleteManyReturning", () => {
             expect.arrayContaining([
                 { title: "Sale 100% off", pages: 1 },
                 { title: "Sale 1000 off", pages: 1 },
+            ]),
+        );
+    });
+
+    it("should select only the primary keys on the first query of the numeric *ManyReturning", async () => {
+        const spy = vi.spyOn(EntityManager.prototype, "find");
+
+        const result = await bookRepo().multiplyManyReturning("pages", 2, { title: { startsWith: "Sale" } });
+
+        expect(lockedFinds(spy)[0]![2].fields).toEqual(["id"]);
+        expect(result.map(book => ({ title: book.title, pages: book.pages }))).toEqual(
+            expect.arrayContaining([
+                { title: "Sale 100% off", pages: 40 },
+                { title: "Sale 1000 off", pages: 60 },
             ]),
         );
     });
@@ -407,6 +452,11 @@ describe("lock mode of updateManyReturning and deleteManyReturning", () => {
                 { title: "Gamma" },
                 { pages: 2 },
             ),
+        ).toHaveLength(1);
+        expect(
+            await bookRepoWithLock(LockMode.PESSIMISTIC_WRITE_OR_FAIL).divideManyReturning("pages", 2, {
+                title: "Gamma",
+            }),
         ).toHaveLength(1);
     });
 });

@@ -817,7 +817,7 @@ export class VSRepoMikroOrmAdapter<
 
             return await this.runTransactional(options?.db, async tx => {
                 this.debug(() => [
-                    `Resolved find args for deleteManyReturning (lockMode: ${this.manyReturningLockMode}):`,
+                    `Resolved find args for deleteManyReturning (lockMode: ${findOptions.lockMode}):`,
                     {
                         where: mikroWhere,
                         ...findOptions,
@@ -920,12 +920,32 @@ export class VSRepoMikroOrmAdapter<
         obj: DeepPartial<Entity>,
         options?: SimpleMikroOrmMethodOptions<Entity>,
     ): Promise<Entity[]> {
-        return await this.withErrorMapping("updateManyReturning", async () => {
+        return await this.manyReturningNativeUpdate("updateManyReturning", where, () => obj as any, options);
+    }
+
+    /**
+     * O corpo do `updateManyReturning` e dos numéricos `*ManyReturning` (`incrementManyReturning` etc.), que só
+     * diferem no `data` do `UPDATE` nativo: o objeto do usuário ou a expressão SQL (`coluna = coluna + ?`). Ver a
+     * documentação do `updateManyReturning` para a semântica (transação, lock, releitura com `refresh`).
+     *
+     * O `data` é uma função para ser montado só depois de validar o `where`, o `adapterOptions` e o
+     * `select`/`relations`, e antes de abrir a transação: nos numéricos, montar a expressão é o que valida o campo
+     * (`FIELD_NOT_FOUND`/`NOT_SUPPORTED`).
+     */
+    private async manyReturningNativeUpdate(
+        methodName: string,
+        where: VSRepoWhere<Entity>,
+        data: () => Record<string, unknown>,
+        options: SimpleMikroOrmMethodOptions<Entity> | undefined,
+        debugArgs?: Record<string, unknown>,
+    ): Promise<Entity[]> {
+        return await this.withErrorMapping(methodName, async () => {
             const mikroWhere = this.parseWhere(where);
             const { find } = resolveAdapterOptions(options?.adapterOptions, "writeMany");
             const scope = pickScopeOptions(options?.adapterOptions);
             const findOptions = { lockMode: this.manyReturningLockMode, ...find, fields: [this.pkName] as any };
             const read = this.resolveRead(options);
+            const update = data();
 
             return await this.runTransactional(options?.db, async tx => {
                 // O `nativeUpdate` não passa pelo identity map e a leitura final usa `refresh`, que sobrescreve os campos
@@ -933,9 +953,10 @@ export class VSRepoMikroOrmAdapter<
                 await tx.flush();
 
                 this.debug(() => [
-                    `Resolved find args for updateManyReturning (lockMode: ${this.manyReturningLockMode}):`,
+                    `Resolved find args for ${methodName} (lockMode: ${findOptions.lockMode}):`,
                     {
                         where: mikroWhere,
+                        ...debugArgs,
                         read,
                         ...findOptions,
                     },
@@ -947,7 +968,7 @@ export class VSRepoMikroOrmAdapter<
 
                 if (pks.length === 0) return [];
 
-                await tx.nativeUpdate(this.entity, pks, obj as any, scope);
+                await tx.nativeUpdate(this.entity, pks, update as any, scope);
 
                 return read
                     ? await this.readByPks(tx, pks, read, scope)
@@ -1141,6 +1162,30 @@ export class VSRepoMikroOrmAdapter<
         });
     }
 
+    /**
+     * Como o `atomicUpdateMany`, mas devolvendo os registros atualizados em vez da contagem. Reaproveita o corpo
+     * do `updateManyReturning` (`manyReturningNativeUpdate`): seleção das PKs com lock, `UPDATE` nativo com a
+     * expressão SQL só nessas PKs e releitura com `refresh`, tudo numa transação — sem `RETURNING` do banco, então
+     * funciona igual nos bancos que não têm `RETURNING` (MySQL, MariaDB, SQL Server, Oracle).
+     */
+    private async atomicUpdateManyReturning<K extends NumericKeys<Entity>>(
+        operation: "+" | "-" | "*" | "/",
+        field: K,
+        value: NonNullable<UnwrapReference<Entity[K]>>,
+        where: VSRepoWhere<Entity>,
+        options: SimpleMikroOrmMethodOptions<Entity> | undefined,
+    ): Promise<Entity[]> {
+        const methodName = `${VSRepoMikroOrmAdapter.atomicOperationNames[operation]}ManyReturning`;
+
+        return await this.manyReturningNativeUpdate(
+            methodName,
+            where,
+            () => ({ [field]: raw(`${this.getQuotedColumnName(field)} ${operation} ?`, [value]) }),
+            options,
+            { field, operation, value },
+        );
+    }
+
     async incrementMany<K extends NumericKeys<Entity>>(
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
@@ -1148,6 +1193,15 @@ export class VSRepoMikroOrmAdapter<
         options?: RestrictMikroOrmMethodOptions<Entity>,
     ): Promise<number> {
         return await this.atomicUpdateMany("+", field, value, where, options);
+    }
+
+    async incrementManyReturning<K extends NumericKeys<Entity>>(
+        field: K,
+        value: NonNullable<UnwrapReference<Entity[K]>>,
+        where: VSRepoWhere<Entity>,
+        options?: SimpleMikroOrmMethodOptions<Entity>,
+    ): Promise<Entity[]> {
+        return await this.atomicUpdateManyReturning("+", field, value, where, options);
     }
 
     async decrementMany<K extends NumericKeys<Entity>>(
@@ -1159,6 +1213,15 @@ export class VSRepoMikroOrmAdapter<
         return await this.atomicUpdateMany("-", field, value, where, options);
     }
 
+    async decrementManyReturning<K extends NumericKeys<Entity>>(
+        field: K,
+        value: NonNullable<UnwrapReference<Entity[K]>>,
+        where: VSRepoWhere<Entity>,
+        options?: SimpleMikroOrmMethodOptions<Entity>,
+    ): Promise<Entity[]> {
+        return await this.atomicUpdateManyReturning("-", field, value, where, options);
+    }
+
     async multiplyMany<K extends NumericKeys<Entity>>(
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
@@ -1168,6 +1231,15 @@ export class VSRepoMikroOrmAdapter<
         return await this.atomicUpdateMany("*", field, value, where, options);
     }
 
+    async multiplyManyReturning<K extends NumericKeys<Entity>>(
+        field: K,
+        value: NonNullable<UnwrapReference<Entity[K]>>,
+        where: VSRepoWhere<Entity>,
+        options?: SimpleMikroOrmMethodOptions<Entity>,
+    ): Promise<Entity[]> {
+        return await this.atomicUpdateManyReturning("*", field, value, where, options);
+    }
+
     async divideMany<K extends NumericKeys<Entity>>(
         field: K,
         value: NonNullable<UnwrapReference<Entity[K]>>,
@@ -1175,6 +1247,15 @@ export class VSRepoMikroOrmAdapter<
         options?: RestrictMikroOrmMethodOptions<Entity>,
     ): Promise<number> {
         return await this.atomicUpdateMany("/", field, value, where, options);
+    }
+
+    async divideManyReturning<K extends NumericKeys<Entity>>(
+        field: K,
+        value: NonNullable<UnwrapReference<Entity[K]>>,
+        where: VSRepoWhere<Entity>,
+        options?: SimpleMikroOrmMethodOptions<Entity>,
+    ): Promise<Entity[]> {
+        return await this.atomicUpdateManyReturning("/", field, value, where, options);
     }
 
     private async aggregate(

@@ -40,8 +40,9 @@ export interface MikroOrmConfig<T> {
     escapeLikeWildcards?: boolean;
 
     /**
-     * Lock mode used by the first query of `updateManyReturning` and `deleteManyReturning`, which selects the
-     * records that will be updated/deleted. It must run inside a transaction, which these methods always open
+     * Lock mode used by the first query of `updateManyReturning`, `deleteManyReturning` and the numeric
+     * `*ManyReturning` methods, which selects the records that will be updated/deleted. It must run inside a
+     * transaction, which these methods always open
      * (or reuse).
      *
      * - `LockMode.PESSIMISTIC_WRITE`: locks the selected rows (`FOR UPDATE`), so other transactions can't change or
@@ -106,8 +107,9 @@ export interface MikroOrmGlobalConfig {
     escapeLikeWildcards?: boolean;
 
     /**
-     * Default lock mode used by the first query of `updateManyReturning` and `deleteManyReturning` of every adapter
-     * that doesn't set its own `manyReturningLockMode`. That query selects the records that will be updated/deleted
+     * Default lock mode used by the first query of `updateManyReturning`, `deleteManyReturning` and the numeric
+     * `*ManyReturning` methods of every adapter that doesn't set its own `manyReturningLockMode`. That query
+     * selects the records that will be updated/deleted
      * and must run inside a transaction, which these methods always open (or reuse).
      *
      * - `LockMode.PESSIMISTIC_WRITE`: locks the selected rows (`FOR UPDATE`), so other transactions can't change or

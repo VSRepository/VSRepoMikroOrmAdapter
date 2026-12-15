@@ -13,15 +13,16 @@ export type MikroOrmAdapterOptions = {
      * Lock mode of the query.
      *
      * - Pessimistic modes (`PESSIMISTIC_WRITE`, ...) lock the loaded rows and need an open transaction: outside
-     *   one, the call fails with `TRANSACTION_NOT_STARTED`. In `updateManyReturning` and `deleteManyReturning` it
-     *   overrides `MikroOrmConfig.manyReturningLockMode` for the call.
+     *   one, the call fails with `TRANSACTION_NOT_STARTED`. In `updateManyReturning`, `deleteManyReturning` and the
+     *   numeric `*ManyReturning` methods it overrides `MikroOrmConfig.manyReturningLockMode` for the call.
      * - `LockMode.OPTIMISTIC` checks the version of the loaded record (the entity needs a `version` property) and
      *   fails with `TRANSACTION_CONFLICT` when it isn't `lockVersion`. Without `lockVersion`, it only checks that the
      *   entity is versioned. It is not supported by the methods that work on more than one record
-     *   (`findMany`, `saveMany`, `updateManyReturning`, `deleteManyReturning`), which fail with `NOT_SUPPORTED`.
+     *   (`findMany`, `saveMany`, `updateManyReturning`, `deleteManyReturning`, the numeric `*ManyReturning`),
+     *   which fail with `NOT_SUPPORTED`.
      *
      * Honored by (pessimistic): `findOne`, `findOneOrThrow`, `findMany`, `update`, `delete`, `upsert`, `save`, `saveMany`, the atomic `*One`,
-     * `updateManyReturning`, `deleteManyReturning`
+     * `updateManyReturning`, `deleteManyReturning`, the numeric `*ManyReturning`
      *
      * Honored by (optimistic): `findOne`, `findOneOrThrow`, `update`, `delete`, `upsert`, `save`, the atomic `*One` (single record only)
      */
@@ -37,7 +38,7 @@ export type MikroOrmAdapterOptions = {
      * Aliases of the tables locked by a pessimistic `lockMode`, when the query has joins.
      *
      * Honored by: `findOne`, `findOneOrThrow`, `findMany`, `update`, `delete`, `upsert`, `save`, `saveMany`, the atomic `*One`,
-     * `updateManyReturning`, `deleteManyReturning`
+     * `updateManyReturning`, `deleteManyReturning`, the numeric `*ManyReturning`
      */
     lockTableAliases?: string[];
     /**

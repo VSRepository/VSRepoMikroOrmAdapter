@@ -197,6 +197,7 @@ describe("adapterOptions: lock otimista (lockMode OPTIMISTIC + lockVersion)", ()
             () => docs().saveMany([{ title: "x" }], { adapterOptions }),
             () => docs().updateManyReturning({}, { title: "x" }, { adapterOptions }),
             () => docs().deleteManyReturning({}, { adapterOptions }),
+            () => docs().incrementManyReturning("id", 0, {}, { adapterOptions }),
         ];
 
         for (const call of calls) {
@@ -281,10 +282,17 @@ describe("adapterOptions: lock pessimista", () => {
         await docs().updateManyReturning({}, { title: "b" });
         await docs().updateManyReturning({}, { title: "c" }, { adapterOptions: { lockMode: LockMode.NONE } });
         await docs().deleteManyReturning({}, { adapterOptions: { lockMode: LockMode.PESSIMISTIC_WRITE_OR_FAIL } });
+        await docs().create({ title: "d" });
+        await docs().incrementManyReturning("id", 0, {}, { adapterOptions: { lockMode: LockMode.NONE } });
 
-        const lockModes = spy.mock.calls.map(call => (call[2] as any)?.lockMode).filter(mode => mode !== undefined);
+        const lockModes = spy.mock.calls.map(call => call[2]?.lockMode).filter(mode => mode !== undefined);
 
-        expect(lockModes).toEqual([LockMode.PESSIMISTIC_WRITE, LockMode.NONE, LockMode.PESSIMISTIC_WRITE_OR_FAIL]);
+        expect(lockModes).toEqual([
+            LockMode.PESSIMISTIC_WRITE,
+            LockMode.NONE,
+            LockMode.PESSIMISTIC_WRITE_OR_FAIL,
+            LockMode.NONE,
+        ]);
     });
 });
 
@@ -349,6 +357,15 @@ describe("adapterOptions: escopo (filters, schema, connectionType, logging, ...)
 
         const deleted = await docs().deleteManyReturning({ title: "s3" }, { adapterOptions });
         expect(deleted).toHaveLength(1);
+
+        await docs().create({ title: "secret", hidden: true });
+        const incremented = await docs().incrementManyReturning(
+            "id",
+            0,
+            { title: "secret" },
+            { select: { title: true }, adapterOptions },
+        );
+        expect(incremented.map(d => d.title)).toEqual(["secret"]);
     });
 
     it("should forward connectionType, disableIdentityMap, refresh and logging to em.find", async () => {

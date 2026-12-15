@@ -6,6 +6,30 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Numeric `*ManyReturning` methods.** `incrementManyReturning`, `decrementManyReturning`, `multiplyManyReturning` and `divideManyReturning` apply the same server-side SQL expression as their `*Many` counterparts (`column = column + ?`) to every record matching `where` and return the updated records instead of the count of affected rows (`[]` when nothing matches), following the `vsrepo` `3.0.0-dev.11` contract. They share the `updateManyReturning` flow: inside a transaction, the primary keys of the matching records are selected (with `manyReturningLockMode`, overridable per call through `adapterOptions.lockMode`), a native `UPDATE` runs on exactly those keys and the records are re-read with `refresh`, honoring `select`/`relations`/`relationsOptions` and returning the same instances the `EntityManager` already had. No database `RETURNING` is involved, so they work the same on MySQL, MariaDB, SQL Server and Oracle. `LockMode.OPTIMISTIC` in `adapterOptions` is rejected with `NOT_SUPPORTED`, like in the other methods that work on more than one record
+
+### Changed
+
+- `vsrepo` peer dependency updated to `^3.0.0-dev.11`
+
+---
+
+## [Unreleased] (Português)
+
+### Adicionado
+
+- **Métodos numéricos `*ManyReturning`.** `incrementManyReturning`, `decrementManyReturning`, `multiplyManyReturning` e `divideManyReturning` aplicam a mesma expressão SQL no servidor das versões `*Many` (`coluna = coluna + ?`) em todo registro que casa com o `where` e retornam os registros atualizados em vez da contagem de linhas afetadas (`[]` quando nada casa), seguindo o contrato do `vsrepo` `3.0.0-dev.11`. Eles compartilham o fluxo do `updateManyReturning`: dentro de uma transação, as chaves primárias dos registros que casam são selecionadas (com o `manyReturningLockMode`, sobrescrevível por chamada via `adapterOptions.lockMode`), um `UPDATE` nativo roda exatamente nessas chaves e os registros são relidos com `refresh`, respeitando `select`/`relations`/`relationsOptions` e retornando as mesmas instâncias que o `EntityManager` já tinha. Não há `RETURNING` do banco envolvido, então funcionam igual no MySQL, MariaDB, SQL Server e Oracle. `LockMode.OPTIMISTIC` no `adapterOptions` é rejeitado com `NOT_SUPPORTED`, como nos outros métodos que trabalham com mais de um registro
+
+### Alterado
+
+- A peer dependency `vsrepo` foi atualizada para a `^3.0.0-dev.11`
+
+---
+
 ## [0.1.2] - 2026-12-13
 
 ### Changed

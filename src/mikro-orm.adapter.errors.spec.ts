@@ -186,13 +186,14 @@ describe("erros do próprio adapter", () => {
         );
     });
 
-    it("incrementOne/incrementMany/sum em propriedade inexistente -> FIELD_NOT_FOUND", async () => {
+    it("incrementOne/incrementMany/incrementManyReturning/sum em propriedade inexistente -> FIELD_NOT_FOUND", async () => {
         const repo = userRepo();
 
         expect(await codeOf(repo.incrementOne("nope" as any, 1, { email: "ana@test.com" }))).toBe(
             AdapterErrorCode.FIELD_NOT_FOUND,
         );
         expect(await codeOf(repo.incrementMany("nope" as any, 1, {}))).toBe(AdapterErrorCode.FIELD_NOT_FOUND);
+        expect(await codeOf(repo.incrementManyReturning("nope" as any, 1, {}))).toBe(AdapterErrorCode.FIELD_NOT_FOUND);
         expect(await codeOf(repo.sum("nope" as any))).toBe(AdapterErrorCode.FIELD_NOT_FOUND);
     });
 });
