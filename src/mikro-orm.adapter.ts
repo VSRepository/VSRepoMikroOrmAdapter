@@ -9,6 +9,7 @@ import {
     VSLogLevel,
     VSRepoAdapter,
     VSRepoAdapterError,
+    VSRepoEntityFields,
     VSRepoTransactionOptions,
     VSRepoWhere,
     WithIgnoreConflicts,
@@ -22,6 +23,7 @@ import { mapMikroOrmError } from "./resolvers/map-mikro-orm-error.resolver.js";
 import { parseMikroOrmWhere, WhereParserOptions } from "./parsers/where.parser.js";
 import { parseMikroOrmOrderBy } from "./parsers/order-by.parser.js";
 import { resolveRelationsToPopulate } from "./utils/relations-to-populate.util.js";
+import { describeEntityFields } from "./utils/entity-fields.util.js";
 import { parseMikroOrmPagination } from "./parsers/pagination.parser.js";
 import { MikroOrmReadOptions, ReadInput, resolveMikroOrmReadOptions } from "./resolvers/read-options.resolver.js";
 import {
@@ -1320,6 +1322,14 @@ export class VSRepoMikroOrmAdapter<
 
     override getPkName(): string {
         return this.pkName;
+    }
+
+    /**
+     * Returns the scalar fields and relations of the entity, from MikroORM's metadata, so `VSRepository` can validate
+     * the field names of dynamic methods. Embedded properties are described as to-one relations.
+     */
+    override getEntityFields(): VSRepoEntityFields {
+        return describeEntityFields(this.entityMetadata);
     }
 
     /**

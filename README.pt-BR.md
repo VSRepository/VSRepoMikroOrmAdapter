@@ -30,6 +30,7 @@ Implementação de `VSRepoAdapter` para o [VSRepository v3](https://github.com/V
     - [`select` e `relations`](#select-e-relations)
     - [`relationsOptions`](#relationsoptions)
     - [Ordenação e paginação](#ordenação-e-paginação)
+    - [Validação dos métodos dinâmicos](#validação-dos-métodos-dinâmicos)
 - [Escrita](#escrita)
     - [Como cada método de escrita funciona](#como-cada-método-de-escrita-funciona)
     - [Atribuindo coleções no update](#atribuindo-coleções-no-update)
@@ -189,6 +190,14 @@ O que vale saber:
 ### Ordenação e paginação
 
 `order` e `pagination` (`limit`/`offset`) são traduzidos para `orderBy`, `limit` e `offset`. SQLite e MySQL/MariaDB não aceitam `OFFSET` sem `LIMIT`, então o adapter adiciona um `limit` sem limite prático nesses bancos quando só o `offset` é informado.
+
+### Validação dos métodos dinâmicos
+
+O adapter implementa `getEntityFields()`, então o `VSRepository` consegue conferir, quando resolve os métodos dinâmicos, se os campos presentes nos nomes existem (veja `validateDynamicMethods` no `vsrepo`). Ele é montado a partir dos metadados do MikroORM:
+
+- `scalarFields`: colunas, enums, JSON e formulas. Ficam de fora as propriedades com `persist: false` sem formula e as colunas em que um embeddable é achatado (`address_street`).
+- `relations`: `m:1` e `1:1` são to-one; `1:m` e `m:n` são to-many. **Propriedades embedded são descritas como relations to-one** (`findByAddressWithCity`), exceto arrays de embeddables, cuja cardinalidade não é checada. Relations com `persist: false` ficam de fora, como a `Tag_posts__inverse` sintética que o MikroORM adiciona à outra entidade de um `m:n` unidirecional.
+- Uma relation to-one não está em `scalarFields`, mas o MikroORM permite filtrá-la direto pela chave, então `findByAuthor(authorId)` é válido (o nome é aceito por ser uma relation). O MikroORM faz o mesmo com coleções (`{ posts: postId }`, `{ tags: [id1, id2] }`) e com o lado inverso de um `1:1`, e todos eles também são aceitos. Para o campo depois de um modificador, os campos escalares da entidade relacionada também incluem as relations dela (exceto embedded), então `findByPassportWithUser(userId)` e `findByAuthorWithTags(tagId)` também são válidos.
 
 ## Escrita
 

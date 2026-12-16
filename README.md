@@ -30,6 +30,7 @@
     - [`select` and `relations`](#select-and-relations)
     - [`relationsOptions`](#relationsoptions)
     - [Order and pagination](#order-and-pagination)
+    - [Validation of dynamic methods](#validation-of-dynamic-methods)
 - [Writing](#writing)
     - [How each write method works](#how-each-write-method-works)
     - [Assigning collections on update](#assigning-collections-on-update)
@@ -189,6 +190,14 @@ Things to know:
 ### Order and pagination
 
 `order` and `pagination` (`limit`/`offset`) are translated to `orderBy`, `limit` and `offset`. SQLite and MySQL/MariaDB don't accept an `OFFSET` without a `LIMIT`, so the adapter adds an unbounded `limit` there when only `offset` is given.
+
+### Validation of dynamic methods
+
+The adapter implements `getEntityFields()`, so `VSRepository` can check, when it resolves the dynamic methods, that the fields in their names exist (see `validateDynamicMethods` in `vsrepo`). It is built from MikroORM's metadata:
+
+- `scalarFields`: columns, enums, JSON and formulas. Properties with `persist: false` and no formula, and the columns an embeddable is flattened into (`address_street`), are left out.
+- `relations`: `m:1` and `1:1` are to-one; `1:m` and `m:n` are to-many. **Embedded properties are described as to-one relations** (`findByAddressWithCity`), except arrays of embeddables, whose cardinality isn't checked. Relations with `persist: false` are left out, such as the synthetic `Tag_posts__inverse` that MikroORM adds to the other entity of a unidirectional `m:n`.
+- A to-one relation isn't in `scalarFields`, but MikroORM lets you filter it directly by key, so `findByAuthor(authorId)` is valid (the name is accepted because it is a relation). MikroORM does the same for collections (`{ posts: postId }`, `{ tags: [id1, id2] }`) and for the inverse side of a `1:1`, and all of them are accepted too. For the field after a modifier, the scalar fields of the related entity also include its relations (embedded properties aside), so `findByPassportWithUser(userId)` and `findByAuthorWithTags(tagId)` are valid too.
 
 ## Writing
 
