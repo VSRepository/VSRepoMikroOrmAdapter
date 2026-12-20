@@ -45,6 +45,8 @@
 - [Errors](#errors)
 - [Logging](#logging)
 - [Requirements](#requirements)
+- [Contributing](#contributing)
+- [Security](#security)
 
 ---
 
@@ -394,7 +396,7 @@ await bookRepository.update(
 );
 
 // Disables the soft-delete filter for this call
-await bookRepository.findMany({}, { adapterOptions: { filters: { softDelete: false } } });
+await bookRepository.find({}, { adapterOptions: { filters: { softDelete: false } } });
 ```
 
 It is a single object shared by all methods. Each method honors the fields that make sense for it and ignores the rest, so `VSRepository` can send the same object to every query a method runs (for example, to the `findMany` and to the `count` of a `findAndCount*` method).
@@ -434,3 +436,11 @@ The adapter uses `VSLogger` (from `vsrepo`) internally. Set `logLevel` to contro
 - `@mikro-orm/sql` ^7.2.16 (and a driver, such as `@mikro-orm/postgresql`)
 - Node.js `>=22`
 - A PostgreSQL, MySQL, MariaDB, SQLite, SQL Server or Oracle database
+
+## Contributing
+
+Contributions are welcome — bug reports, features and documentation alike. See [CONTRIBUTING.md](./CONTRIBUTING.md) for the scope rules (this repository vs. the [VSRepository core](https://github.com/VSRepository/VSRepository)), how to set up the project and how to open a pull request.
+
+## Security
+
+Please don't open a public issue for a vulnerability. See [SECURITY.md](./SECURITY.md) for how to report it privately.

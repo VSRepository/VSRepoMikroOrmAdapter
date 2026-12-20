@@ -45,6 +45,8 @@ Implementação de `VSRepoAdapter` para o [VSRepository v3](https://github.com/V
 - [Erros](#erros)
 - [Logging](#logging)
 - [Requisitos](#requisitos)
+- [Contribuindo](#contribuindo)
+- [Segurança](#segurança)
 
 ---
 
@@ -252,14 +254,14 @@ const merged = await bookRepository.merge(
 await bookRepository.save(merged);
 ```
 
-| Helper                                          | Para                            | O que faz                                                                                                                                                                                                                                                                 |
-| ----------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Helper                                          | Para                            | O que faz                                                                                                                                                                                                                                                                  |
+| ----------------------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `mergeCollection({ pk, mergeItem?, create? })`  | `Collection`                    | Como o `"to-many"`: itens casados por `pk` são mesclados (`mergeItem`, ou sobrescrevendo os campos definidos), os que só existem na coleção são mantidos e os novos são adicionados. A coleção precisa estar carregada (peça-a em `relations`), se não lança um erro claro |
-| `concatCollection({ deduplicateBy?, create? })` | `Collection`                    | Como o `"concat"`: adiciona os itens do source, sem remover nenhum. Com `deduplicateBy`, itens cujo valor já existe nos itens **carregados** são ignorados. Não exige que a coleção esteja carregada                                                                      |
-| `replaceCollection({ create? })`                | `Collection`                    | Troca todos os itens pelos do source (`Collection.set`)                                                                                                                                                                                                                   |
-| `mergeReference({ mergeEntity?, create? })`     | `Ref<Entity>`                   | Como o `"to-one"`: uma `Reference` ou uma entidade como source substitui a referência; um parcial da mesma entidade (mesma chave primária, ou sem ela) é mesclado na entidade referenciada; um parcial de outra vira uma nova referência                                  |
-| `replaceReference({ create? })`                 | `Ref<Entity>`                   | Troca a referência pelo source (uma `Reference`, uma entidade ou um parcial). Um source só com a chave primária da entidade atual mantém a referência atual                                                                                                               |
-| `replaceScalarReference()`                      | `ScalarRef<V>` (`lazy` + `ref`) | Grava o valor do source no wrapper existente, em vez de sobrescrever o wrapper pelo valor cru, o que perderia o carregamento sob demanda                                                                                                                                  |
+| `concatCollection({ deduplicateBy?, create? })` | `Collection`                    | Como o `"concat"`: adiciona os itens do source, sem remover nenhum. Com `deduplicateBy`, itens cujo valor já existe nos itens **carregados** são ignorados. Não exige que a coleção esteja carregada                                                                       |
+| `replaceCollection({ create? })`                | `Collection`                    | Troca todos os itens pelos do source (`Collection.set`)                                                                                                                                                                                                                    |
+| `mergeReference({ mergeEntity?, create? })`     | `Ref<Entity>`                   | Como o `"to-one"`: uma `Reference` ou uma entidade como source substitui a referência; um parcial da mesma entidade (mesma chave primária, ou sem ela) é mesclado na entidade referenciada; um parcial de outra vira uma nova referência                                   |
+| `replaceReference({ create? })`                 | `Ref<Entity>`                   | Troca a referência pelo source (uma `Reference`, uma entidade ou um parcial). Um source só com a chave primária da entidade atual mantém a referência atual                                                                                                                |
+| `replaceScalarReference()`                      | `ScalarRef<V>` (`lazy` + `ref`) | Grava o valor do source no wrapper existente, em vez de sobrescrever o wrapper pelo valor cru, o que perderia o carregamento sob demanda                                                                                                                                   |
 
 Como os helpers transformam um objeto comum em entidade (quando não há match):
 
@@ -394,7 +396,7 @@ await bookRepository.update(
 );
 
 // Desliga o filtro de soft-delete nesta chamada
-await bookRepository.findMany({}, { adapterOptions: { filters: { softDelete: false } } });
+await bookRepository.find({}, { adapterOptions: { filters: { softDelete: false } } });
 ```
 
 É um único objeto compartilhado por todos os métodos. Cada método respeita os campos que fazem sentido para ele e ignora o resto, então o `VSRepository` pode enviar o mesmo objeto a todas as queries que um método executa (por exemplo, ao `findMany` e ao `count` de um método `findAndCount*`).
@@ -434,3 +436,11 @@ O adapter usa o `VSLogger` (do `vsrepo`) internamente. Defina o `logLevel` para 
 - `@mikro-orm/sql` ^7.2.16 (e um driver, como o `@mikro-orm/postgresql`)
 - Node.js `>=22`
 - Um banco PostgreSQL, MySQL, MariaDB, SQLite, SQL Server ou Oracle
+
+## Contribuindo
+
+Contribuições são bem-vindas — bug reports, features e documentação. Veja o [CONTRIBUTING.pt-BR.md](./CONTRIBUTING.pt-BR.md) para as regras de escopo (este repositório vs. o [core do VSRepository](https://github.com/VSRepository/VSRepository)), como configurar o projeto e como abrir um pull request.
+
+## Segurança
+
+Por favor, não abra uma issue pública para uma vulnerabilidade. Veja o [SECURITY.pt-BR.md](./SECURITY.pt-BR.md) para saber como reportar em privado.

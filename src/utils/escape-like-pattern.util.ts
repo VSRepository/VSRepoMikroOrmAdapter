@@ -6,7 +6,7 @@
  *
  * @example
  * ```typescript
- * await repository.findMany({ name: { like: `${escapeLikePattern(search)}%` } });
+ * await repository.find({ name: { like: `${escapeLikePattern(search)}%` } });
  * ```
  *
  * @publicApi

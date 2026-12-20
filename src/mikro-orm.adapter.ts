@@ -107,8 +107,8 @@ export class VSRepoMikroOrmAdapter<
     }
 
     /**
-     * Abre uma transação direto de um `EntityManager`, sem precisar de uma instância do adapter. Quando `db` já é
-     * uma transação, abre uma transação aninhada (um savepoint) dentro dela.
+     * Opens a direct transaction from an `EntityManager`, without requiring an adapter instance. If `db` is already
+     * a transaction, it opens a nested transaction (a savepoint) within it.
      */
     static override async execInTransaction<R>(
         db: SqlEntityManager,
@@ -422,8 +422,8 @@ export class VSRepoMikroOrmAdapter<
     }
 
     /**
-     * Roda `fn` numa transação. `options.db` escolhe onde ela é aberta (padrão: o `EntityManager` do adapter): se
-     * for uma transação já aberta (o `tx` de outro `runInTransaction`), abre uma transação aninhada (savepoint).
+     * Runs `fn` within a transaction. `options.db` determines where it is opened (defaults to the adapter's `EntityManager`);
+     * if an existing transaction is provided (the `tx` from another `runInTransaction` call), it opens a nested transaction (savepoint).
      */
     async runInTransaction<R>(
         fn: (tx: Em) => Promise<R>,
