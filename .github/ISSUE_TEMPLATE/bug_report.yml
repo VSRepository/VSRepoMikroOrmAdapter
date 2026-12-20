@@ -1,0 +1,110 @@
+name: Bug report / Relatar um bug
+description: Something in the Mikro ORM 7 adapter doesn't behave as documented. / Algo no adapter do Mikro ORM 7 não se comporta como documentado.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+    - type: markdown
+      attributes:
+          value: |
+              Thanks for taking the time to report a bug! English or Portuguese, whichever you prefer. / Obrigado por reportar! Pode escrever em português ou inglês.
+
+              Before opening the issue, please check that:
+              - it is not already reported in the [open issues](https://github.com/VSRepository/VSRepoMikroOrmAdapter/issues);
+              - it belongs to the **adapter**. A problem in the repository class, the decorators, dynamic methods or query builders belongs to the [core](https://github.com/VSRepository/VSRepository/issues/new/choose) instead. See [Scope: this adapter vs. the core](https://github.com/VSRepository/VSRepoMikroOrmAdapter/blob/main/CONTRIBUTING.md#scope-this-adapter-vs-the-core).
+              - it is **not a security vulnerability**. Those must be reported privately, see the [security policy](https://github.com/VSRepository/VSRepoMikroOrmAdapter/blob/main/SECURITY.md).
+    - type: dropdown
+      id: area
+      attributes:
+          label: Where does the problem seem to be?
+          options:
+              - Adapter (@vsrepo/mikro-orm-adapter)
+              - Core (vsrepo)
+              - Not sure
+              - Documentation
+      validations:
+          required: true
+    - type: input
+      id: adapter-version
+      attributes:
+          label: "@vsrepo/mikro-orm-adapter version"
+          placeholder: "0.1.2"
+      validations:
+          required: true
+    - type: input
+      id: vsrepo-version
+      attributes:
+          label: VSRepository (vsrepo) version
+          placeholder: "3.0.0-dev.11"
+      validations:
+          required: true
+    - type: input
+      id: orm-version
+      attributes:
+          label: Mikro ORM and driver versions
+          description: The version of the driver package you use (`@mikro-orm/postgresql`, `@mikro-orm/sqlite`...).
+          placeholder: "@mikro-orm/postgresql 7.2.16"
+      validations:
+          required: true
+    - type: dropdown
+      id: database
+      attributes:
+          label: Database
+          options:
+              - PostgreSQL
+              - PGlite
+              - MySQL
+              - MariaDB
+              - SQLite
+              - libSQL
+              - sql.js
+              - SQL Server
+              - Oracle
+              - Not database-specific / Not sure
+      validations:
+          required: true
+    - type: input
+      id: node
+      attributes:
+          label: Node.js version
+          placeholder: "22.12.0"
+      validations:
+          required: true
+    - type: textarea
+      id: expected
+      attributes:
+          label: What did you expect to happen?
+      validations:
+          required: true
+    - type: textarea
+      id: actual
+      attributes:
+          label: What happened instead?
+      validations:
+          required: true
+    - type: textarea
+      id: reproduction
+      attributes:
+          label: Minimal reproduction
+          description: The entities, the repository (and its constructor config, if any) and the call that misbehaves. A link to a minimal repository also works.
+          render: typescript
+      validations:
+          required: true
+    - type: textarea
+      id: error
+      attributes:
+          label: Full error
+          description: Include the stack and any `VSRepoAdapterError` / `AdapterErrorCode`. Setting `logLevel` to `VSLogLevel.DEBUG` also logs what the adapter is doing.
+          render: shell
+    - type: textarea
+      id: context
+      attributes:
+          label: Additional context
+    - type: checkboxes
+      id: checks
+      attributes:
+          label: Checklist
+          options:
+              - label: I searched the existing issues and this one is not reported yet.
+                required: true
+              - label: This is not a security vulnerability.
+                required: true

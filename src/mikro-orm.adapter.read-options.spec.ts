@@ -829,6 +829,29 @@ describe("select and relations on the write methods", () => {
         expect(loaded.map(sortedTitles)).toEqual([["p4", "p5"]]);
     });
 
+    it("should narrow and load relations on the numeric *ManyReturning", async () => {
+        const narrow = await userRepo().incrementManyReturning(
+            "age",
+            1,
+            { age: { gte: 40 } },
+            { select: { name: true, age: true } },
+        );
+        const loaded = await userRepo().decrementManyReturning(
+            "age",
+            1,
+            { name: "Bob" },
+            { relations: { posts: true } },
+        );
+
+        expect(narrow.map(keysOf)).toEqual([
+            ["age", "id", "name"],
+            ["age", "id", "name"],
+        ]);
+        expect(narrow.map(u => u.age).sort((a, b) => a - b)).toEqual([41, 51]);
+        expect(loaded.map(u => u.age)).toEqual([40]);
+        expect(loaded.map(sortedTitles)).toEqual([["p4", "p5"]]);
+    });
+
     it("should narrow and load relations on deleteManyReturning", async () => {
         const deleted = await userRepo().deleteManyReturning({ name: "Cy" }, { select: { name: true } });
 
@@ -860,6 +883,7 @@ describe("identity map of the written entities", () => {
             await repo.incrementOne("age", 1, { name: "Cy" }, select),
             ...(await repo.createManyReturning([{ name: "G", age: 3 }], select)),
             ...(await repo.updateManyReturning({ name: "Dan" }, { age: 5 }, select)),
+            ...(await repo.incrementManyReturning("age", 1, { name: "Dan" }, select)),
         ];
 
         for (const result of results) {
@@ -890,6 +914,17 @@ describe("identity map of the written entities", () => {
 
         expect(updated).toBe(ana);
         expect(ana!.age).toBe(5);
+    });
+
+    it("should return the same instance for a user that had it on findMany and incrementManyReturning", async () => {
+        const em = orm.em.fork();
+        const repo = new VSRepoMikroOrmAdapter<User>(em, { entity: User });
+        const [ana] = await repo.findMany({ name: "Ana" }, { select: { name: true } });
+
+        const [incremented] = await repo.incrementManyReturning("age", 1, { name: "Ana" }, { select: { age: true } });
+
+        expect(incremented).toBe(ana);
+        expect(ana!.age).toBe(31);
     });
 
     it("should keep a narrowed result narrow when the user had nothing loaded", async () => {
@@ -1069,6 +1104,27 @@ describe("hooks and the version column with select", () => {
                 await expect(em.flush()).resolves.not.toThrow();
 
                 await accountOrm.em.fork().nativeUpdate(Account, { id: mine.id }, { name: "Ana" });
+            }
+        });
+
+        it("should persist them on incrementManyReturning, whatever is selected", async () => {
+            for (const select of [undefined, { score: true }, { name: true, score: true }] as const) {
+                const { em, repo, mine } = await loadAndEdit();
+
+                const [incremented] = await repo.incrementManyReturning(
+                    "score",
+                    1,
+                    { id: mine.id },
+                    select && { select },
+                );
+
+                expect(incremented).toBe(mine);
+                expect(mine.name).toBe("Edited");
+                expect(mine.score).toBe(2);
+                expect((await accountOrm.em.fork().findOneOrFail(Account, mine.id)).name).toBe("Edited");
+                await expect(em.flush()).resolves.not.toThrow();
+
+                await accountOrm.em.fork().nativeUpdate(Account, { id: mine.id }, { name: "Ana", score: 1 });
             }
         });
     });

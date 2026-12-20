@@ -30,6 +30,7 @@
     - [`select` and `relations`](#select-and-relations)
     - [`relationsOptions`](#relationsoptions)
     - [Order and pagination](#order-and-pagination)
+    - [Validation of dynamic methods](#validation-of-dynamic-methods)
 - [Writing](#writing)
     - [How each write method works](#how-each-write-method-works)
     - [Assigning collections on update](#assigning-collections-on-update)
@@ -44,6 +45,8 @@
 - [Errors](#errors)
 - [Logging](#logging)
 - [Requirements](#requirements)
+- [Contributing](#contributing)
+- [Security](#security)
 
 ---
 
@@ -68,7 +71,6 @@ class UserRepository extends VSRepository<User, number, MikroOrmTypes> {
         super({
             adapter: new MikroOrmAdapter(orm.em, {
                 entity: User,
-                logLevel: VSLogLevel.WARN,
             }),
         });
     }
@@ -105,7 +107,7 @@ At construction, the adapter reads the entity metadata and resolves the database
 | Option                  | What it does                                                                                                                                                                                                                                                                                                    |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `escapeLikeWildcards`   | Escapes `%`, `_` and `\` in the value of `contains`, `startsWith` and `endsWith`, so they are compared literally (`contains: "100%"` only finds texts with the `%` character). `like` is never escaped; for it, use the exported `escapeLikePattern` helper. See [limitations](#provider-specific-limitations). |
-| `manyReturningLockMode` | Lock mode of the query that selects the rows in `updateManyReturning` and `deleteManyReturning`. See [Locks](#locks-in-updatemanyreturning-and-deletemanyreturning). `LockMode.OPTIMISTIC` isn't accepted.                                                                                                      |
+| `manyReturningLockMode` | Lock mode of the query that selects the rows in `updateManyReturning`, `deleteManyReturning` and the numeric `*ManyReturning` methods. See [Locks](#locks-in-updatemanyreturning-and-deletemanyreturning). `LockMode.OPTIMISTIC` isn't accepted.                                                                |
 | `logLevel`              | Minimum log level of the adapter's `VSLogger`. See [Logging](#logging).                                                                                                                                                                                                                                         |
 
 ## Global config
@@ -128,10 +130,10 @@ MikroOrmAdapter.setGlobalConfig({ logLevel: VSLogLevel.INFO, manyReturningLockMo
 
 ### `where`
 
-The adapter translates `VSRepoWhere` into a Mikro ORM filter. All the operators of `vsrepo` are supported: `equals`, `not`, `in`, `notIn`, `gt`, `gte`, `lt`, `lte`, `between`, `contains`, `startsWith`, `endsWith`, `like` and `ignoreCase`, plus the relation filters `_some`, `_every`, `_none`, `_with` and `_without`.
+The adapter translates `VSRepoWhere` into a Mikro ORM filter. All the operators of `vsrepo` are supported, plus the relation filters `_some`, `_every`, `_none`, `_with` and `_without`.
 
 ```typescript
-await userRepository.findMany({
+await userRepository.find({
     name: { startsWith: "ma", ignoreCase: true },
     posts: { _some: { published: true } },
 });
@@ -148,7 +150,7 @@ const user = await userRepository.get(1, {
     relations: { posts: { comments: true } }, // loads posts and, inside them, comments
 });
 
-const names = await userRepository.findMany({}, { select: { id: true, name: true, posts: { title: true } } });
+const names = await userRepository.find({}, { select: { id: true, name: true, posts: { title: true } } });
 ```
 
 - When `select` is provided, `relations` is ignored.
@@ -190,23 +192,32 @@ Things to know:
 
 `order` and `pagination` (`limit`/`offset`) are translated to `orderBy`, `limit` and `offset`. SQLite and MySQL/MariaDB don't accept an `OFFSET` without a `LIMIT`, so the adapter adds an unbounded `limit` there when only `offset` is given.
 
+### Validation of dynamic methods
+
+The adapter implements `getEntityFields()`, so `VSRepository` can check, when it resolves the dynamic methods, that the fields in their names exist (see `validateDynamicMethods` in `vsrepo`). It is built from MikroORM's metadata:
+
+- `scalarFields`: columns, enums, JSON and formulas. Properties with `persist: false` and no formula, and the columns an embeddable is flattened into (`address_street`), are left out.
+- `relations`: `m:1` and `1:1` are to-one; `1:m` and `m:n` are to-many. **Embedded properties are described as to-one relations** (`findByAddressWithCity`), except arrays of embeddables, whose cardinality isn't checked. Relations with `persist: false` are left out.
+- A to-one relation isn't in `scalarFields`, but MikroORM lets you filter it directly by key, so `findByAuthor(authorId)` is valid (the name is accepted because it is a relation). MikroORM does the same for collections (`{ posts: postId }`, `{ tags: [id1, id2] }`) and for the inverse side of a `1:1`, and all of them are accepted too. For the field after a modifier, the scalar fields of the related entity also include its relations (embedded properties aside), so `findByPassportWithUser(userId)` and `findByAuthorWithTags(tagId)` are valid too.
+
 ## Writing
 
 ### How each write method works
 
-| Method                                               | How it writes                                                                                                                                                                                                                           |
-| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create` / `save` / `saveMany` / `update` / `upsert` | Through the Unit of Work: `em.create` or `em.assign` followed by `flush`, in a transaction. Nested relation data follows Mikro ORM's own rules (cascading, `Collection`/`Reference` handling). `undefined` values are ignored on update |
-| `delete` / `deleteManyReturning`                     | Through the Unit of Work (`remove` + `flush`), so cascades, orphan removal and lifecycle hooks run                                                                                                                                      |
-| `createMany` / `createManyReturning`                 | Native `INSERT` (query builder / `insertMany`): no Unit of Work, no hooks, no cascading. Only columns and foreign keys, not nested objects                                                                                              |
-| `updateMany` / `deleteMany`                          | Native `UPDATE`/`DELETE` on the rows that match the `where`: no Unit of Work, no hooks, no cascading                                                                                                                                    |
-| `updateManyReturning`                                | Selects the primary keys (with the [lock mode](#locks-in-updatemanyreturning-and-deletemanyreturning)), runs a native `UPDATE` on them and re-reads the records                                                                         |
+| Method                                                          | How it writes                                                                                                                                                                                                                           |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create` / `save` / `saveMany` / `update` / `upsert`            | Through the Unit of Work: `em.create` or `em.assign` followed by `flush`, in a transaction. Nested relation data follows Mikro ORM's own rules (cascading, `Collection`/`Reference` handling). `undefined` values are ignored on update |
+| `delete` / `deleteManyReturning`                                | Through the Unit of Work (`remove` + `flush`), so cascades, orphan removal and lifecycle hooks run                                                                                                                                      |
+| `createMany` / `createManyReturning`                            | Native `INSERT` (query builder / `insertMany`): no Unit of Work, no hooks, no cascading. Only columns and foreign keys, not nested objects                                                                                              |
+| `updateMany` / `deleteMany`                                     | Native `UPDATE`/`DELETE` on the rows that match the `where`: no Unit of Work, no hooks, no cascading                                                                                                                                    |
+| `updateManyReturning`                                           | Selects the primary keys (with the [lock mode](#locks-in-updatemanyreturning-and-deletemanyreturning)), runs a native `UPDATE` on them and re-reads the records                                                                         |
+| `incrementManyReturning` and the other numeric `*ManyReturning` | Like `updateManyReturning`, but the native `UPDATE` writes a SQL expression (`column = column + ?`): no Unit of Work, no hooks                                                                                                          |
 
 Other things to know:
 
 - `save` looks the record up by primary key: if it exists, it's updated, otherwise it's created. `upsert(where, create, update)` finds the record by `where` and then updates or creates it with the Unit of Work — it's **not** a native `INSERT ... ON CONFLICT`, so a concurrent insert between the two steps can still fail with a unique violation.
 - On update, `undefined` is ignored; to clear a nullable column, send `null`.
-- `createManyReturning` and `updateManyReturning` don't guarantee that the returned records follow the order of the input.
+- `createManyReturning` doesn't guarantee that the returned records follow the order of the input.
 
 ### Assigning collections on update
 
@@ -218,10 +229,6 @@ In a `1:m` whose foreign key is **not nullable**, removing an item without `orph
 // the room now has exactly these amenities; [] would remove all of them
 await roomRepository.update({ id }, { amenities: [wifi, projector] });
 ```
-
-Items of the array can be entities, primary keys or objects: an object with the primary key of an existing record updates it, and an object without it becomes a new record.
-
-To-one relations (`m:1` and `1:1`) are **not** loaded. A primary key, an entity or `null` swaps the reference with no extra query. An object pointing to an existing record only swaps the reference: its other fields aren't written, so update that record through its own repository.
 
 ### Merging `Collection` and `Reference` fields
 
@@ -247,8 +254,6 @@ const merged = await bookRepository.merge(
 await bookRepository.save(merged);
 ```
 
-They are generic in the type of the field, which TypeScript infers from where you use them.
-
 | Helper                                          | For                             | What it does                                                                                                                                                                                                                                                           |
 | ----------------------------------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `mergeCollection({ pk, mergeItem?, create? })`  | `Collection`                    | Like `"to-many"`: items matched by `pk` are merged (`mergeItem`, or overwriting the defined fields), the ones only in the collection are kept and the new ones are added. The collection must be loaded (ask for it in `relations`), otherwise it throws a clear error |
@@ -269,16 +274,18 @@ The collection (or reference) is changed in place and returned, so the next `flu
 
 ## Atomic and aggregation methods
 
-The adapter implements the 12 abstract methods that `VSRepository`'s `increment`/`decrement`/`multiply`/`divide`, their `*Many` counterparts, and `sum`/`average`/`min`/`max` delegate to.
+The adapter implements the 16 abstract methods that `VSRepository`'s `increment`/`decrement`/`multiply`/`divide`, their `*Many` and `*ManyReturning` counterparts, and `sum`/`average`/`min`/`max` delegate to.
 
 - `incrementOne`/`decrementOne`/`multiplyOne`/`divideOne` write a SQL expression (`column = column + ?`), so the operation is evaluated **server-side** against the row's _current_ value, not as a fetch-then-save round trip on the client.
 - `incrementMany`/`decrementMany`/`multiplyMany`/`divideMany` apply the same expression to **every** record matching `where`, in a native `UPDATE`, and return the count of affected rows as a `number` (as do `createMany`, `updateMany` and `deleteMany`).
+- `incrementManyReturning`/`decrementManyReturning`/`multiplyManyReturning`/`divideManyReturning` do the same and return the **updated records** instead of the count (`[]` when nothing matches). They follow `updateManyReturning`: inside a transaction, they select the primary keys of the matching records (with the [lock mode](#locks-in-updatemanyreturning-and-deletemanyreturning)), run the native `UPDATE` on exactly those keys and re-read the records, honoring `select`/`relations`/`relationsOptions`. There's no database `RETURNING` involved, so they work the same on MySQL, MariaDB, SQL Server and Oracle.
 - `sum`/`average`/`min`/`max` run an aggregate query over the records matching an optional `where`. They return `number | null` — `null` over an empty set, as in SQL.
 - The field must map to a single column, otherwise they throw `NOT_SUPPORTED`; an unknown field throws `FIELD_NOT_FOUND`.
 
 ```typescript
 await productRepository.increment("stock", 10, { id: productId });
 await accountRepository.decrement("balance", 50, { id: accountId });
+const restocked = await productRepository.incrementManyReturning("stock", 10, { active: true }); // Product[]
 
 const total = await productRepository.sum("price"); // number | null
 const avgPrice = await productRepository.average("price", { active: true });
@@ -316,7 +323,7 @@ On Oracle, a batch `INSERT` built by Mikro ORM only keeps the columns of the fir
 **Every** method accepts `options.db` (an `EntityManager`) and runs its operation on it instead of the adapter's one — the difference is in **how** each one treats it:
 
 - Methods that run a single query run directly on `options?.db`: hand them a transaction `EntityManager` and the call participates in that transaction.
-- Methods that write through the Unit of Work or need more than one operation (`save`, `saveMany`, `create`, `update`, `upsert`, `delete`, `updateManyReturning`, `deleteManyReturning`, `createManyReturning`, the atomic `*One`) go through `runTransactional`: if `options.db` (or the adapter's `EntityManager`) is already in a transaction, it's reused; otherwise, a new one is opened and committed at the end.
+- Methods that write through the Unit of Work or need more than one operation (`save`, `saveMany`, `create`, `update`, `upsert`, `delete`, `updateManyReturning`, `deleteManyReturning`, `createManyReturning`, the atomic `*One` and `*ManyReturning`) go through `runTransactional`: if `options.db` (or the adapter's `EntityManager`) is already in a transaction, it's reused; otherwise, a new one is opened and committed at the end.
 
 ```typescript
 import { VSRepoIsolationLevel } from "vsrepo";
@@ -330,8 +337,6 @@ await userRepository.transaction(
     { isolationLevel: VSRepoIsolationLevel.SERIALIZABLE, timeoutMs: 5000 },
 );
 ```
-
-`timeoutMs` aborts the transaction through an `AbortSignal` and surfaces as a `TIMEOUT` error.
 
 ### Nested transactions
 
@@ -363,30 +368,15 @@ await userRepository.transaction(async tx => {
 
 ### Starting a transaction without an adapter instance (`execInTransaction`)
 
-`runInTransaction` (and `repository.transaction`) is an instance method — it opens the transaction on the `EntityManager` the adapter was built with, unless you pass another one in `db`. When you don't have an adapter/repository instance at hand, use the **static** `execInTransaction`, which takes the `EntityManager` explicitly (or a transaction, to nest inside it):
-
-```typescript
-import { MikroOrmAdapter } from "@vsrepo/mikro-orm-adapter";
-import { VSRepoIsolationLevel } from "vsrepo";
-import { orm } from "./orm";
-
-await MikroOrmAdapter.execInTransaction(
-    orm.em,
-    async tx => {
-        const user = await userRepository.create({ name: "Maria" }, { db: tx });
-        await auditLogRepository.create({ action: "user.create", userId: user.id }, { db: tx });
-    },
-    { isolationLevel: VSRepoIsolationLevel.SERIALIZABLE, timeoutMs: 5000 },
-);
-```
+`runInTransaction` (and `repository.transaction`) is an instance method — it opens the transaction on the `EntityManager` the adapter was built with, unless you pass another one in `db`. When you don't have an adapter/repository instance at hand, use the **static** `execInTransaction`, which takes the `EntityManager` explicitly (or a transaction, to nest inside it).
 
 ### Locks in `updateManyReturning` and `deleteManyReturning`
 
-Both methods first select the records that will be updated/deleted, inside a transaction, and then act on **those same records by primary key** — so a row inserted after the selection is never touched by mistake. `manyReturningLockMode` decides how that first query locks the rows:
+These methods — and the numeric `*ManyReturning` ones, which share the `updateManyReturning` flow — first select the records that will be updated/deleted, inside a transaction, and then act on **those same records by primary key** — so a row inserted after the selection is never touched by mistake. `manyReturningLockMode` decides how that first query locks the rows:
 
 - `LockMode.PESSIMISTIC_WRITE` (default): locks the selected rows (`FOR UPDATE`), so other transactions can't change or remove them until the end of the transaction.
 - `LockMode.PESSIMISTIC_WRITE_OR_FAIL`: like the above, but fails immediately if a row is already locked.
-- `LockMode.PESSIMISTIC_PARTIAL_WRITE`: like the above, but skips the rows that are already locked, so they are not updated/deleted.
+- `LockMode.PESSIMISTIC_PARTIAL_WRITE`: like the above, but skips the rows that are already locked, so they are not updated/deleted (and not returned by the `*ManyReturning` methods).
 - `LockMode.NONE`: doesn't lock. A row changed or removed by another transaction between the selection and the update/delete can still be updated/deleted, or be missing from the result.
 
 Databases without row locks (e.g. SQLite) ignore the lock. To guarantee there are no concurrency issues without locks, run the method inside a `repository.transaction()` at a higher isolation level and pass `{ db: tx }`.
@@ -406,53 +396,33 @@ await bookRepository.update(
 );
 
 // Disables the soft-delete filter for this call
-await bookRepository.findMany({}, { adapterOptions: { filters: { softDelete: false } } });
+await bookRepository.find({}, { adapterOptions: { filters: { softDelete: false } } });
 ```
 
 It is a single object shared by all methods. Each method honors the fields that make sense for it and ignores the rest, so `VSRepository` can send the same object to every query a method runs (for example, to the `findMany` and to the `count` of a `findAndCount*` method).
 
-| Field                                           | What it does                                                                                 | Honored by                                                                                                                                                                                          |
-| ----------------------------------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lockMode` (pessimistic)                        | Locks the loaded rows (`FOR UPDATE`, ...). Needs a transaction.                              | `findOne`, `findOneOrThrow`, `findMany`, `update`, `delete`, `upsert`, `save`, `saveMany`, `incrementOne`, `decrementOne`, `multiplyOne`, `divideOne`, `updateManyReturning`, `deleteManyReturning` |
-| `lockTableAliases`                              | Tables locked by `lockMode`, when there are joins.                                           | the same as `lockMode`                                                                                                                                                                              |
-| `lockMode: LockMode.OPTIMISTIC` + `lockVersion` | Fails with `TRANSACTION_CONFLICT` if the loaded record isn't at `lockVersion`.               | `findOne`, `findOneOrThrow`, `update`, `delete`, `upsert`, `save`, `incrementOne`, `decrementOne`, `multiplyOne`, `divideOne`                                                                       |
-| `connectionType`                                | `"read"` runs the query in a read replica.                                                   | `findOne`, `findOneOrThrow`, `findMany`, `count`, `exists`, `sum`, `average`, `min`, `max`                                                                                                          |
-| `disableIdentityMap`, `refresh`                 | Doesn't register the entities in the identity map / reloads the ones that are already there. | `findOne`, `findOneOrThrow`, `findMany`                                                                                                                                                             |
-| `filters`                                       | Turns Mikro ORM filters on/off.                                                              | every method that reads or writes records, including the re-read of the written ones                                                                                                                |
-| `schema`                                        | Schema the query runs against.                                                               | every method that reads or writes records                                                                                                                                                           |
-| `logging`                                       | Logging options (e.g. `label`) of the queries.                                               | every method that reads or writes records                                                                                                                                                           |
+| Field                                           | What it does                                                                                 | Honored by                                                                                                                                                                                                                                                                                              |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lockMode` (pessimistic)                        | Locks the loaded rows (`FOR UPDATE`, ...). Needs a transaction.                              | `findOne`, `findOneOrThrow`, `findMany`, `update`, `delete`, `upsert`, `save`, `saveMany`, `incrementOne`, `decrementOne`, `multiplyOne`, `divideOne`, `updateManyReturning`, `deleteManyReturning`, `incrementManyReturning`, `decrementManyReturning`, `multiplyManyReturning`, `divideManyReturning` |
+| `lockTableAliases`                              | Tables locked by `lockMode`, when there are joins.                                           | the same as `lockMode`                                                                                                                                                                                                                                                                                  |
+| `lockMode: LockMode.OPTIMISTIC` + `lockVersion` | Fails with `TRANSACTION_CONFLICT` if the loaded record isn't at `lockVersion`.               | `findOne`, `findOneOrThrow`, `update`, `delete`, `upsert`, `save`, `incrementOne`, `decrementOne`, `multiplyOne`, `divideOne`                                                                                                                                                                           |
+| `connectionType`                                | `"read"` runs the query in a read replica.                                                   | `findOne`, `findOneOrThrow`, `findMany`, `count`, `exists`, `sum`, `average`, `min`, `max`                                                                                                                                                                                                              |
+| `disableIdentityMap`, `refresh`                 | Doesn't register the entities in the identity map / reloads the ones that are already there. | `findOne`, `findOneOrThrow`, `findMany`                                                                                                                                                                                                                                                                 |
+| `filters`                                       | Turns Mikro ORM filters on/off.                                                              | every method that reads or writes records, including the re-read of the written ones                                                                                                                                                                                                                    |
+| `schema`                                        | Schema the query runs against.                                                               | every method that reads or writes records                                                                                                                                                                                                                                                               |
+| `logging`                                       | Logging options (e.g. `label`) of the queries.                                               | every method that reads or writes records                                                                                                                                                                                                                                                               |
 
 `runInTransaction` and `query` ignore `adapterOptions`.
 
 ### Locks
 
 - **Optimistic lock.** The entity needs a `version` property. In the methods that load a record before changing it (`update`, `delete`, `upsert`, `save`, the atomic `*One`), the check runs before the change, so a stale version never writes. Without `lockVersion`, `OPTIMISTIC` only checks that the entity is versioned.
-- **Pessimistic lock.** Needs an open transaction; outside one, the call fails with `TRANSACTION_NOT_STARTED`. In `updateManyReturning` and `deleteManyReturning`, `lockMode` overrides [`manyReturningLockMode`](#locks-in-updatemanyreturning-and-deletemanyreturning) for the call.
-- **Invalid combinations fail before touching the database:** `lockVersion` without `lockMode: LockMode.OPTIMISTIC` fails with `INVALID_QUERY`, and `LockMode.OPTIMISTIC` in a method that works on more than one record (`findMany`, `saveMany`, `updateManyReturning`, `deleteManyReturning`) fails with `NOT_SUPPORTED`.
+- **Pessimistic lock.** Needs an open transaction; outside one, the call fails with `TRANSACTION_NOT_STARTED`. In `updateManyReturning`, `deleteManyReturning` and the numeric `*ManyReturning` methods, `lockMode` overrides [`manyReturningLockMode`](#locks-in-updatemanyreturning-and-deletemanyreturning) for the call.
+- **Invalid combinations fail before touching the database:** `lockVersion` without `lockMode: LockMode.OPTIMISTIC` fails with `INVALID_QUERY`, and `LockMode.OPTIMISTIC` in a method that works on more than one record (`findMany`, `saveMany`, `updateManyReturning`, `deleteManyReturning`, the numeric `*ManyReturning`) fails with `NOT_SUPPORTED`.
 
 ## Errors
 
 Errors thrown by Mikro ORM and by the drivers are converted into `VSRepoAdapterError`, with a stable `AdapterErrorCode` that doesn't depend on the ORM or on the database. The original error stays in `originalError`.
-
-| Mikro ORM / driver error                                        | `AdapterErrorCode`                                                         |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `UniqueConstraintViolationException`                            | `UNIQUE_CONSTRAINT_VIOLATION`                                              |
-| `ForeignKeyConstraintViolationException`                        | `FOREIGN_KEY_VIOLATION`                                                    |
-| `NotNullConstraintViolationException`                           | `NOT_NULL_VIOLATION`                                                       |
-| `CheckConstraintViolationException`                             | `CHECK_VIOLATION`                                                          |
-| `RowLevelSecurityViolationException`                            | `ROW_NOT_ALLOWED`                                                          |
-| other `ConstraintViolationException`                            | `CONSTRAINT_VIOLATION`                                                     |
-| `DeadlockException` / `LockWaitTimeoutException`                | `DEADLOCK` / `LOCK_TIMEOUT`                                                |
-| `InvalidFieldNameException` / `DatabaseObjectNotFoundException` | `TABLE_OR_COLUMN_NOT_FOUND`                                                |
-| `SyntaxErrorException` and other invalid-query errors           | `INVALID_QUERY`                                                            |
-| `ConnectionException` / `ReadOnlyException`                     | `CONNECTION_FAILED` / `ACCESS_DENIED`                                      |
-| `OptimisticLockError`                                           | `TRANSACTION_CONFLICT`                                                     |
-| `NotFoundError`                                                 | `NOT_FOUND`                                                                |
-| `MetadataError`                                                 | `MODEL_NOT_FOUND`                                                          |
-| `TransactionStateError`                                         | `TRANSACTION_ALREADY_STARTED` / `TRANSACTION_NOT_STARTED` / `INVALID_DATA` |
-| other `ValidationError`                                         | `FIELD_NOT_FOUND`, `INVALID_QUERY` or `INVALID_DATA`, by the cause         |
-| transaction `timeoutMs` reached                                 | `TIMEOUT`                                                                  |
-| any other driver error                                          | `UNKNOWN`                                                                  |
 
 Errors that don't come from Mikro ORM (such as an `UnauthorizedException` thrown by your code inside a transaction) are returned untouched, and a `VSRepoAdapterError` is never wrapped twice.
 
@@ -462,7 +432,15 @@ The adapter uses `VSLogger` (from `vsrepo`) internally. Set `logLevel` to contro
 
 ## Requirements
 
-- `vsrepo` ^3.0.0-dev.10
-- `@mikro-orm/sql` ^7.2.13 (and a driver, such as `@mikro-orm/postgresql`)
+- `vsrepo` ^3.0.0-dev.11
+- `@mikro-orm/sql` ^7.2.16 (and a driver, such as `@mikro-orm/postgresql`)
 - Node.js `>=22`
 - A PostgreSQL, MySQL, MariaDB, SQLite, SQL Server or Oracle database
+
+## Contributing
+
+Contributions are welcome — bug reports, features and documentation alike. See [CONTRIBUTING.md](./CONTRIBUTING.md) for the scope rules (this repository vs. the [VSRepository core](https://github.com/VSRepository/VSRepository)), how to set up the project and how to open a pull request.
+
+## Security
+
+Please don't open a public issue for a vulnerability. See [SECURITY.md](./SECURITY.md) for how to report it privately.
