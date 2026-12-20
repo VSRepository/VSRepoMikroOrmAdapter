@@ -12,15 +12,15 @@
   },
   "main": "./dist/index.js",
   "devDependencies": {
-    "@mikro-orm/libsql": "^7.2.13",
-    "@mikro-orm/mariadb": "^7.2.13",
-    "@mikro-orm/mssql": "^7.2.13",
-    "@mikro-orm/mysql": "^7.2.13",
-    "@mikro-orm/oracledb": "^7.2.13",
-    "@mikro-orm/pglite": "^7.2.13",
-    "@mikro-orm/postgresql": "^7.2.13",
-    "@mikro-orm/sql-js": "^7.2.13",
-    "@mikro-orm/sqlite": "^7.2.13",
+    "@mikro-orm/libsql": "^7.2.16",
+    "@mikro-orm/mariadb": "^7.2.16",
+    "@mikro-orm/mssql": "^7.2.16",
+    "@mikro-orm/mysql": "^7.2.16",
+    "@mikro-orm/oracledb": "^7.2.16",
+    "@mikro-orm/pglite": "^7.2.16",
+    "@mikro-orm/postgresql": "^7.2.16",
+    "@mikro-orm/sql-js": "^7.2.16",
+    "@mikro-orm/sqlite": "^7.2.16",
     "@types/node": "^26.4.0",
     "@vitest/coverage-v8": "^5.0.5",
     "dotenv": "^17.4.2",
@@ -32,7 +32,7 @@
     "vitest": "^5.0.5"
   },
   "peerDependencies": {
-    "@mikro-orm/sql": "^7.2.13",
+    "@mikro-orm/sql": "^7.2.16",
     "vsrepo": "file:vsrepo-3.0.0-dev.11.tgz"
   },
   "exports": {

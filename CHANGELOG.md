@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - `vsrepo` peer dependency updated to `^3.0.0-dev.11`
+- `@mikro-orm/sql` peer dependency updated to `^7.2.16`
 
 ---
 
@@ -31,6 +32,7 @@ All notable changes to this project will be documented in this file.
 ### Alterado
 
 - A peer dependency `vsrepo` foi atualizada para a `^3.0.0-dev.11`
+- A peer dependency `@mikro-orm/sql` foi atualizada para a `^7.2.16`
 
 ---
 

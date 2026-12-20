@@ -5,15 +5,15 @@
     "": {
       "name": "@vsrepo/mikro-orm-adapter",
       "devDependencies": {
-        "@mikro-orm/libsql": "^7.2.13",
-        "@mikro-orm/mariadb": "^7.2.13",
-        "@mikro-orm/mssql": "^7.2.13",
-        "@mikro-orm/mysql": "^7.2.13",
-        "@mikro-orm/oracledb": "^7.2.13",
-        "@mikro-orm/pglite": "^7.2.13",
-        "@mikro-orm/postgresql": "^7.2.13",
-        "@mikro-orm/sql-js": "^7.2.13",
-        "@mikro-orm/sqlite": "^7.2.13",
+        "@mikro-orm/libsql": "^7.2.16",
+        "@mikro-orm/mariadb": "^7.2.16",
+        "@mikro-orm/mssql": "^7.2.16",
+        "@mikro-orm/mysql": "^7.2.16",
+        "@mikro-orm/oracledb": "^7.2.16",
+        "@mikro-orm/pglite": "^7.2.16",
+        "@mikro-orm/postgresql": "^7.2.16",
+        "@mikro-orm/sql-js": "^7.2.16",
+        "@mikro-orm/sqlite": "^7.2.16",
         "@types/node": "^26.4.0",
         "@vitest/coverage-v8": "^5.0.5",
         "dotenv": "^17.4.2",
@@ -25,7 +25,7 @@
         "vitest": "^5.0.5",
       },
       "peerDependencies": {
-        "@mikro-orm/sql": "^7.2.13",
+        "@mikro-orm/sql": "^7.2.16",
         "vsrepo": "file:vsrepo-3.0.0-dev.11.tgz",
       },
     },
@@ -153,27 +153,27 @@
 
     "@libsql/win32-x64-msvc": ["@libsql/win32-x64-msvc@0.5.29", "", { "os": "win32", "cpu": "x64" }, "sha512-4/0CvEdhi6+KjMxMaVbFM2n2Z44escBRoEYpR+gZg64DdetzGnYm8mcNLcoySaDJZNaBd6wz5DNdgRmcI4hXcg=="],
 
-    "@mikro-orm/core": ["@mikro-orm/core@7.2.15", "", { "peerDependencies": { "dataloader": "2.2.3" }, "optionalPeers": ["dataloader"] }, "sha512-pz6Lo383Vmb/OWYxtVgbzLzdLboFA9shildQi1FGvjUoTM0mzzIgAVwBojCv6PasDpIw2McsTOd/GDs4uiKeIQ=="],
+    "@mikro-orm/core": ["@mikro-orm/core@7.2.16", "", { "peerDependencies": { "dataloader": "2.2.3" }, "optionalPeers": ["dataloader"] }, "sha512-l+Ts8DrJGc4tVC3dFJsAvvTI8VfaHQkRya8V/C2Brz3p9Hzh6KVBqMVHyu5nXSzXVQEHieS72v1USzjs6ncNag=="],
 
-    "@mikro-orm/libsql": ["@mikro-orm/libsql@7.2.15", "", { "dependencies": { "@mikro-orm/sql": "7.2.15", "kysely": "0.29.9", "libsql": "0.5.29" }, "peerDependencies": { "@mikro-orm/core": "7.2.15" } }, "sha512-1XM1BmLH7i1+SpBJ1RSfEpi/7JloeWGK1WQqzDBoCA2ntdU3MYEqnIpTKMMQ0n7D/gMWVzjGdFzSi6tN1Vsymw=="],
+    "@mikro-orm/libsql": ["@mikro-orm/libsql@7.2.16", "", { "dependencies": { "@mikro-orm/sql": "7.2.16", "kysely": "0.29.10", "libsql": "0.5.29" }, "peerDependencies": { "@mikro-orm/core": "7.2.16" } }, "sha512-H0b79vXRhDeOf39BdlE2oOKetiK4HnXbu3UnATMDwBz0ykwYg8nRdHa8Mpc1HChEw2KFCGlpRwj6OVknvITkXA=="],
 
-    "@mikro-orm/mariadb": ["@mikro-orm/mariadb@7.2.15", "", { "dependencies": { "@mikro-orm/mysql": "7.2.15", "kysely": "0.29.9" }, "peerDependencies": { "@mikro-orm/core": "7.2.15" } }, "sha512-kung472PdANM1JqxT4E+WVCOrdS+YpGf9pfX1zjoA64rxmJXHXcfvHhXQ5RkJOVm3ptjI4AT/kSSfljhRSI5jg=="],
+    "@mikro-orm/mariadb": ["@mikro-orm/mariadb@7.2.16", "", { "dependencies": { "@mikro-orm/mysql": "7.2.16", "kysely": "0.29.10" }, "peerDependencies": { "@mikro-orm/core": "7.2.16" } }, "sha512-gIigiobF4QH6c45dYqM/m4brUKXfF/cOy+5AWnXmAhR3hKQ8XqFVhTUKVe0JYL7xbrdyOIUOohlyTq9EpvMRsQ=="],
 
-    "@mikro-orm/mssql": ["@mikro-orm/mssql@7.2.15", "", { "dependencies": { "@mikro-orm/sql": "7.2.15", "kysely": "0.29.9", "tarn": "3.1.2", "tedious": "20.4.4", "tsqlstring": "1.0.1" }, "peerDependencies": { "@mikro-orm/core": "7.2.15" } }, "sha512-dulLMbW+u4mNPYYYkxayNm7n3lTHTB+Yq5aNi1wb4mywepNTYu7HypmR1axtbDkGL4Fm57lBaP0Xk3FRrK7Wyw=="],
+    "@mikro-orm/mssql": ["@mikro-orm/mssql@7.2.16", "", { "dependencies": { "@mikro-orm/sql": "7.2.16", "kysely": "0.29.10", "tarn": "3.1.2", "tedious": "20.6.0", "tsqlstring": "1.0.1" }, "peerDependencies": { "@mikro-orm/core": "7.2.16" } }, "sha512-NPOosuUe+jsgFMyp54a7ovVJ/LZUhzmp0STM6eeDacbaBh5qmR1j7UQInj/MpUI7tzVFZAu/gyLAFjnsDnj+jA=="],
 
-    "@mikro-orm/mysql": ["@mikro-orm/mysql@7.2.15", "", { "dependencies": { "@mikro-orm/sql": "7.2.15", "kysely": "0.29.9", "mysql2": "3.25.0", "sqlstring": "2.3.3" }, "peerDependencies": { "@mikro-orm/core": "7.2.15" } }, "sha512-SOnhoDXwzh7nMlDAxJ7onYTdULjeaSWKgmRzuNevsadODtLtbzvd8sMMOKGJR5WRg2pEHX20cK7juq3qGtDVbw=="],
+    "@mikro-orm/mysql": ["@mikro-orm/mysql@7.2.16", "", { "dependencies": { "@mikro-orm/sql": "7.2.16", "kysely": "0.29.10", "mysql2": "3.25.0", "sqlstring": "2.3.3" }, "peerDependencies": { "@mikro-orm/core": "7.2.16" } }, "sha512-xpvUbNsnHS8nQloobldZYYyTp/u0QxpPNsRwCOdCebf1iaLbJ8c/KJW5OcMrsY4qAFXT37iObp2xwtXPxQTn+A=="],
 
-    "@mikro-orm/oracledb": ["@mikro-orm/oracledb@7.2.15", "", { "dependencies": { "@mikro-orm/sql": "7.2.15", "kysely": "0.29.9", "oracledb": "26.1.0" }, "peerDependencies": { "@mikro-orm/core": "7.2.15" } }, "sha512-zBFsfvUe9ty4HKyGCSgv6eNj5iN8idbgQJD+3R79jpnH7ghg/6tWZcD1M/EwiK2ullMo4ofKkirIxR3XtjGbhQ=="],
+    "@mikro-orm/oracledb": ["@mikro-orm/oracledb@7.2.16", "", { "dependencies": { "@mikro-orm/sql": "7.2.16", "kysely": "0.29.10", "oracledb": "26.1.0" }, "peerDependencies": { "@mikro-orm/core": "7.2.16" } }, "sha512-kX8ih9qOiClduOBiClhkZwpsTnUulgop2MCjXSOWLRP1feqJRIftzNizJNGcSlrKfwJXWYKSTiciI76eJiqf/A=="],
 
-    "@mikro-orm/pglite": ["@mikro-orm/pglite@7.2.15", "", { "dependencies": { "@electric-sql/pglite": "0.6.3", "@mikro-orm/sql": "7.2.15", "kysely": "0.29.9", "postgres-array": "3.0.4", "postgres-date": "2.1.0", "postgres-interval": "4.1.1" }, "peerDependencies": { "@mikro-orm/core": "7.2.15" } }, "sha512-mGNJZB0StWS8YEUUG9WC1zTkz15W42XxyIIS+xb6eSE8g9RMzjvq6aUQQWAjRTG8+E8nrSnoA23p1tsIJj29ng=="],
+    "@mikro-orm/pglite": ["@mikro-orm/pglite@7.2.16", "", { "dependencies": { "@electric-sql/pglite": "0.6.3", "@mikro-orm/sql": "7.2.16", "kysely": "0.29.10", "postgres-array": "3.0.4", "postgres-date": "2.1.0", "postgres-interval": "4.1.1" }, "peerDependencies": { "@mikro-orm/core": "7.2.16" } }, "sha512-G61m1pP0zTVqdHeAMSplwQ9Hv3JJieevXZkIdUP7W74uEBEN6wR1zW+MvBtSPmW59gImtjDOQLUTMyN8ErUqBQ=="],
 
-    "@mikro-orm/postgresql": ["@mikro-orm/postgresql@7.2.15", "", { "dependencies": { "@mikro-orm/sql": "7.2.15", "kysely": "0.29.9", "pg": "8.23.1", "pg-connection-string": "2.14.1", "pg-cursor": "2.22.1", "postgres-array": "3.0.4", "postgres-date": "2.1.0", "postgres-interval": "4.1.1" }, "peerDependencies": { "@mikro-orm/core": "7.2.15" } }, "sha512-e//ND/4wVIWG9Pj/VTvHAyrRP3lPJ6hRXfhhi6LgYVdkDmwt787NSZS51bgAGpzK4PORbuWq/WgZrciIgqgBcg=="],
+    "@mikro-orm/postgresql": ["@mikro-orm/postgresql@7.2.16", "", { "dependencies": { "@mikro-orm/sql": "7.2.16", "kysely": "0.29.10", "pg": "8.23.1", "pg-connection-string": "2.14.1", "pg-cursor": "2.22.1", "postgres-array": "3.0.4", "postgres-date": "2.1.0", "postgres-interval": "4.1.1" }, "peerDependencies": { "@mikro-orm/core": "7.2.16" } }, "sha512-ank46jN5TD2FvFHBbQs0ThHV9KBKAxldp3qvMYq4fxzuM5unzaNY9RX7lBzj/1XEHU3riq+IBymLA7+/z9HAeA=="],
 
-    "@mikro-orm/sql": ["@mikro-orm/sql@7.2.15", "", { "dependencies": { "kysely": "0.29.9" }, "peerDependencies": { "@mikro-orm/core": "7.2.15" } }, "sha512-iGlM/LMfFgg+UijZNmdM4z38X2kLea7EpxxLZdcSVvgrkGFBNw8srtIpnzTUxJ41/M4/lEma3aMZiZMgPGkYCQ=="],
+    "@mikro-orm/sql": ["@mikro-orm/sql@7.2.16", "", { "dependencies": { "kysely": "0.29.10" }, "peerDependencies": { "@mikro-orm/core": "7.2.16" } }, "sha512-GNPt2/3GESMbQcq87Ad7rDTGtbsG8voRNYflbk4gv/EFJtXDCt7xIf6QPgLv7bedmG50T8GInNRb5zlDoUdKCw=="],
 
-    "@mikro-orm/sql-js": ["@mikro-orm/sql-js@7.2.15", "", { "dependencies": { "@mikro-orm/sql": "7.2.15", "kysely": "0.29.9", "sql.js": "1.17.0" }, "peerDependencies": { "@mikro-orm/core": "7.2.15" } }, "sha512-OPRsnubd+Y1r0zw/I2uAoaKDqm/mGhYSyeBPA2FUqF3KuMmNWg6GCTR8BGMw4HFoCMDaXKdoME+Ap8HbhStmzg=="],
+    "@mikro-orm/sql-js": ["@mikro-orm/sql-js@7.2.16", "", { "dependencies": { "@mikro-orm/sql": "7.2.16", "kysely": "0.29.10", "sql.js": "1.17.0" }, "peerDependencies": { "@mikro-orm/core": "7.2.16" } }, "sha512-LRgZz0raZVWIcjdtEkGoPbiPi5E4aH3fHhrYHOS7cAnuhhAn9dFnnG8RQWaMEdRi2TMWtihO1ilgKr5S8f283A=="],
 
-    "@mikro-orm/sqlite": ["@mikro-orm/sqlite@7.2.15", "", { "dependencies": { "@mikro-orm/sql": "7.2.15", "better-sqlite3": "13.2.0", "kysely": "0.29.9" }, "peerDependencies": { "@mikro-orm/core": "7.2.15" } }, "sha512-3B1qXD3zPRiuiDQVE8f0KH0A/uTpigTED9sG7SwZBwaZzz0uP0TF7MY4k/3IjSE4i5D8v/ba0VUMkXWHhgu7iw=="],
+    "@mikro-orm/sqlite": ["@mikro-orm/sqlite@7.2.16", "", { "dependencies": { "@mikro-orm/sql": "7.2.16", "better-sqlite3": "13.2.0", "kysely": "0.29.10" }, "peerDependencies": { "@mikro-orm/core": "7.2.16" } }, "sha512-PUZsAhEyL1XRvGGfEK5PL+pQWYZv7pMMqhS2LNb4if3D/t5lM3OLJFMbu5lls4CdQAP/lUYkFwE1WA8DX6dfTQ=="],
 
     "@neon-rs/load": ["@neon-rs/load@0.0.4", "", {}, "sha512-kTPhdZyTQxB+2wpiRcFWrDcejc4JI6tkPuS7UZCG4l6Zvc5kU/gGQ/ozvHTh1XR5tS+UlfAfGuPajjzQjCiHCw=="],
 
@@ -413,7 +413,7 @@
 
     "jws": ["jws@4.0.1", "", { "dependencies": { "jwa": "^2.0.1", "safe-buffer": "^5.0.1" } }, "sha512-EKI/M/yqPncGUUh44xz0PxSidXFr/+r0pA70+gIYhjv+et7yxM+s29Y+VGDkovRofQem0fs7Uvf4+YmAdyRduA=="],
 
-    "kysely": ["kysely@0.29.9", "", {}, "sha512-K48ErswC3MlIcBqR0pYIIEl+n9rIgwxgzaM1FxKHMXn7egxr1NHj7bCeF98mXl9A3/QoL5I7mo5S/mLXgeDgGA=="],
+    "kysely": ["kysely@0.29.10", "", {}, "sha512-iA90P/U8gpUd2LNn3rm4Y+aZnOdBkN+AWzHHgBPe8tVNC3BtOvmMY1uYngwFSK/bZ71a9b6EXY8hoEwAt2rgNA=="],
 
     "libsql": ["libsql@0.5.29", "", { "dependencies": { "@neon-rs/load": "^0.0.4", "detect-libc": "2.0.2" }, "optionalDependencies": { "@libsql/darwin-arm64": "0.5.29", "@libsql/darwin-x64": "0.5.29", "@libsql/linux-arm-gnueabihf": "0.5.29", "@libsql/linux-arm-musleabihf": "0.5.29", "@libsql/linux-arm64-gnu": "0.5.29", "@libsql/linux-arm64-musl": "0.5.29", "@libsql/linux-x64-gnu": "0.5.29", "@libsql/linux-x64-musl": "0.5.29", "@libsql/win32-x64-msvc": "0.5.29" }, "os": [ "linux", "win32", "darwin", ], "cpu": [ "arm", "x64", "arm64", ] }, "sha512-8lMP8iMgiBzzoNbAPQ59qdVcj6UaE/Vnm+fiwX4doX4Narook0a4GPKWBEv+CR8a1OwbfkgL18uBfBjWdF0Fzg=="],
 
@@ -553,7 +553,7 @@
 
     "tarn": ["tarn@3.1.2", "", {}, "sha512-3RTvqKZcK/17jnJ8rMKFXbyNogywTs1z0gVPPwFsJGX46rkmUHOdIaSQ/aVO1rS7nH+soiXiWk7rvUXxndm8Dg=="],
 
-    "tedious": ["tedious@20.4.4", "", { "dependencies": { "@azure/core-auth": "^1.10.1", "@azure/identity": "^4.14.1", "@azure/keyvault-keys": "^4.10.2", "@types/node": ">=22", "bl": "^6.1.4", "iconv-lite": "^0.7.0", "js-md4": "^0.3.2", "native-duplexpair": "^1.0.0" } }, "sha512-aD5Uno/tUEp5Dqj3Ikc7nZEiHR4qv421pCz7ZdcME9Orc2Yh8hLFnbIApBJO7BGPxTyNDBGVUCJpcsk2ot6srg=="],
+    "tedious": ["tedious@20.6.0", "", { "dependencies": { "@azure/core-auth": "^1.10.1", "@azure/identity": "^4.14.1", "@azure/keyvault-keys": "^4.10.2", "@types/node": ">=22", "bl": "^6.1.4", "iconv-lite": "^0.7.0", "js-md4": "^0.3.2", "native-duplexpair": "^1.0.0" } }, "sha512-AckkhW02Aw8QPf3i7PlJTLDT+4jCIPd/kLu1dX1zejTgqAlxtStiE/mOlmyn3lSgq1ul+3AhsNzB4R5J8aGpBg=="],
 
     "tinybench": ["tinybench@6.2.5", "", {}, "sha512-b/8GRMdnY4cqkfCLyaFpTGIv1qwfi3oT0mWaepwT++6Z/ZrYehNfZZ2JDKVLKGhNoEkS3IIB1ELtCT0XS5DtOA=="],
 

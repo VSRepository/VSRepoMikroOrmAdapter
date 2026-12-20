@@ -69,7 +69,6 @@ class UserRepository extends VSRepository<User, number, MikroOrmTypes> {
         super({
             adapter: new MikroOrmAdapter(orm.em, {
                 entity: User,
-                logLevel: VSLogLevel.WARN,
             }),
         });
     }
@@ -129,10 +128,10 @@ MikroOrmAdapter.setGlobalConfig({ logLevel: VSLogLevel.INFO, manyReturningLockMo
 
 ### `where`
 
-O adapter traduz o `VSRepoWhere` em um filtro do Mikro ORM. Todos os operadores do `vsrepo` são suportados: `equals`, `not`, `in`, `notIn`, `gt`, `gte`, `lt`, `lte`, `between`, `contains`, `startsWith`, `endsWith`, `like` e `ignoreCase`, além dos filtros de relação `_some`, `_every`, `_none`, `_with` e `_without`.
+O adapter traduz o `VSRepoWhere` em um filtro do Mikro ORM. Todos os operadores do `vsrepo` são suportados, além dos filtros de relação `_some`, `_every`, `_none`, `_with` e `_without`.
 
 ```typescript
-await userRepository.findMany({
+await userRepository.find({
     name: { startsWith: "ma", ignoreCase: true },
     posts: { _some: { published: true } },
 });
@@ -149,7 +148,7 @@ const user = await userRepository.get(1, {
     relations: { posts: { comments: true } }, // carrega posts e, dentro deles, comments
 });
 
-const names = await userRepository.findMany({}, { select: { id: true, name: true, posts: { title: true } } });
+const names = await userRepository.find({}, { select: { id: true, name: true, posts: { title: true } } });
 ```
 
 - Quando o `select` é informado, o `relations` é ignorado.
@@ -196,7 +195,7 @@ O que vale saber:
 O adapter implementa `getEntityFields()`, então o `VSRepository` consegue conferir, quando resolve os métodos dinâmicos, se os campos presentes nos nomes existem (veja `validateDynamicMethods` no `vsrepo`). Ele é montado a partir dos metadados do MikroORM:
 
 - `scalarFields`: colunas, enums, JSON e formulas. Ficam de fora as propriedades com `persist: false` sem formula e as colunas em que um embeddable é achatado (`address_street`).
-- `relations`: `m:1` e `1:1` são to-one; `1:m` e `m:n` são to-many. **Propriedades embedded são descritas como relations to-one** (`findByAddressWithCity`), exceto arrays de embeddables, cuja cardinalidade não é checada. Relations com `persist: false` ficam de fora, como a `Tag_posts__inverse` sintética que o MikroORM adiciona à outra entidade de um `m:n` unidirecional.
+- `relations`: `m:1` e `1:1` são to-one; `1:m` e `m:n` são to-many. **Propriedades embedded são descritas como relations to-one** (`findByAddressWithCity`), exceto arrays de embeddables, cuja cardinalidade não é checada. Relations com `persist: false` ficam de fora.
 - Uma relation to-one não está em `scalarFields`, mas o MikroORM permite filtrá-la direto pela chave, então `findByAuthor(authorId)` é válido (o nome é aceito por ser uma relation). O MikroORM faz o mesmo com coleções (`{ posts: postId }`, `{ tags: [id1, id2] }`) e com o lado inverso de um `1:1`, e todos eles também são aceitos. Para o campo depois de um modificador, os campos escalares da entidade relacionada também incluem as relations dela (exceto embedded), então `findByPassportWithUser(userId)` e `findByAuthorWithTags(tagId)` também são válidos.
 
 ## Escrita
@@ -216,7 +215,7 @@ Outras coisas que vale saber:
 
 - O `save` procura o registro pela chave primária: se existe, é atualizado, senão é criado. O `upsert(where, create, update)` acha o registro pelo `where` e depois atualiza ou cria pela Unit of Work — **não** é um `INSERT ... ON CONFLICT` nativo, então um insert concorrente entre os dois passos ainda pode falhar com violação de unicidade.
 - No update, `undefined` é ignorado; para limpar uma coluna nullable, envie `null`.
-- `createManyReturning`, `updateManyReturning` e os métodos numéricos `*ManyReturning` não garantem que os registros retornados sigam a ordem da entrada.
+- `createManyReturning` não garante que os registros retornados sigam a ordem da entrada.
 
 ### Atribuindo coleções no update
 
@@ -228,10 +227,6 @@ Num `1:m` cuja chave estrangeira **não é nullable**, remover um item sem `orph
 // a sala passa a ter exatamente estas amenidades; [] removeria todas
 await roomRepository.update({ id }, { amenities: [wifi, projector] });
 ```
-
-Os itens do array podem ser entidades, chaves primárias ou objetos: um objeto com a chave primária de um registro existente o atualiza, e um objeto sem ela vira um registro novo.
-
-As relações to-one (`m:1` e `1:1`) **não** são carregadas. Uma chave primária, uma entidade ou `null` troca a referência sem query extra. Um objeto que aponta para um registro existente só troca a referência: os outros campos dele não são gravados, então atualize esse registro pelo repositório dele.
 
 ### Mesclando campos `Collection` e `Reference`
 
@@ -257,11 +252,9 @@ const merged = await bookRepository.merge(
 await bookRepository.save(merged);
 ```
 
-Elas são genéricas no tipo do campo, que o TypeScript infere pelo lugar onde você as usa.
-
 | Helper                                          | Para                            | O que faz                                                                                                                                                                                                                                                                 |
 | ----------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mergeCollection({ pk, mergeItem?, create? })`  | `Collection`                    | Como o `"to-many"`: itens casados por `pk` são mesclados (`mergeItem`, ou sobrescrevendo os campos definidos), os que só existem na coleção são mantidos e os novos são adicionados. A coleção precisa estar carregada (peça-a em `relations`), senão lança um erro claro |
+| `mergeCollection({ pk, mergeItem?, create? })`  | `Collection`                    | Como o `"to-many"`: itens casados por `pk` são mesclados (`mergeItem`, ou sobrescrevendo os campos definidos), os que só existem na coleção são mantidos e os novos são adicionados. A coleção precisa estar carregada (peça-a em `relations`), se não lança um erro claro |
 | `concatCollection({ deduplicateBy?, create? })` | `Collection`                    | Como o `"concat"`: adiciona os itens do source, sem remover nenhum. Com `deduplicateBy`, itens cujo valor já existe nos itens **carregados** são ignorados. Não exige que a coleção esteja carregada                                                                      |
 | `replaceCollection({ create? })`                | `Collection`                    | Troca todos os itens pelos do source (`Collection.set`)                                                                                                                                                                                                                   |
 | `mergeReference({ mergeEntity?, create? })`     | `Ref<Entity>`                   | Como o `"to-one"`: uma `Reference` ou uma entidade como source substitui a referência; um parcial da mesma entidade (mesma chave primária, ou sem ela) é mesclado na entidade referenciada; um parcial de outra vira uma nova referência                                  |
@@ -343,8 +336,6 @@ await userRepository.transaction(
 );
 ```
 
-O `timeoutMs` aborta a transação por um `AbortSignal` e aparece como um erro `TIMEOUT`.
-
 ### Transações aninhadas
 
 O `runInTransaction` (e o `repository.transaction`) aceita `db`: o `EntityManager` em que a transação é aberta (por padrão, o do adapter). Quando `db` **já é uma transação** — o `tx` de um callback externo —, uma **transação aninhada** é aberta dentro dela, como um savepoint (`SAVEPOINT`):
@@ -375,22 +366,7 @@ await userRepository.transaction(async tx => {
 
 ### Iniciando uma transação sem uma instância do adapter (`execInTransaction`)
 
-O `runInTransaction` (e o `repository.transaction`) é um método de instância — ele abre a transação no `EntityManager` com que o adapter foi criado, a menos que você passe outro em `db`. Quando você não tem uma instância de adapter/repositório à mão, use o `execInTransaction` **estático**, que recebe o `EntityManager` explicitamente (ou uma transação, para aninhar dentro dela):
-
-```typescript
-import { MikroOrmAdapter } from "@vsrepo/mikro-orm-adapter";
-import { VSRepoIsolationLevel } from "vsrepo";
-import { orm } from "./orm";
-
-await MikroOrmAdapter.execInTransaction(
-    orm.em,
-    async tx => {
-        const user = await userRepository.create({ name: "Maria" }, { db: tx });
-        await auditLogRepository.create({ action: "user.create", userId: user.id }, { db: tx });
-    },
-    { isolationLevel: VSRepoIsolationLevel.SERIALIZABLE, timeoutMs: 5000 },
-);
-```
+O `runInTransaction` (e o `repository.transaction`) é um método de instância — ele abre a transação no `EntityManager` com que o adapter foi criado, a menos que você passe outro em `db`. Quando você não tem uma instância de adapter/repositório à mão, use o `execInTransaction` **estático**, que recebe o `EntityManager` explicitamente (ou uma transação, para aninhar dentro dela).
 
 ### Locks no `updateManyReturning` e no `deleteManyReturning`
 
@@ -446,26 +422,6 @@ await bookRepository.findMany({}, { adapterOptions: { filters: { softDelete: fal
 
 Os erros lançados pelo Mikro ORM e pelos drivers são convertidos em `VSRepoAdapterError`, com um `AdapterErrorCode` estável que não depende do ORM nem do banco. O erro original fica em `originalError`.
 
-| Erro do Mikro ORM / driver                                      | `AdapterErrorCode`                                                         |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `UniqueConstraintViolationException`                            | `UNIQUE_CONSTRAINT_VIOLATION`                                              |
-| `ForeignKeyConstraintViolationException`                        | `FOREIGN_KEY_VIOLATION`                                                    |
-| `NotNullConstraintViolationException`                           | `NOT_NULL_VIOLATION`                                                       |
-| `CheckConstraintViolationException`                             | `CHECK_VIOLATION`                                                          |
-| `RowLevelSecurityViolationException`                            | `ROW_NOT_ALLOWED`                                                          |
-| outras `ConstraintViolationException`                           | `CONSTRAINT_VIOLATION`                                                     |
-| `DeadlockException` / `LockWaitTimeoutException`                | `DEADLOCK` / `LOCK_TIMEOUT`                                                |
-| `InvalidFieldNameException` / `DatabaseObjectNotFoundException` | `TABLE_OR_COLUMN_NOT_FOUND`                                                |
-| `SyntaxErrorException` e outros erros de query inválida         | `INVALID_QUERY`                                                            |
-| `ConnectionException` / `ReadOnlyException`                     | `CONNECTION_FAILED` / `ACCESS_DENIED`                                      |
-| `OptimisticLockError`                                           | `TRANSACTION_CONFLICT`                                                     |
-| `NotFoundError`                                                 | `NOT_FOUND`                                                                |
-| `MetadataError`                                                 | `MODEL_NOT_FOUND`                                                          |
-| `TransactionStateError`                                         | `TRANSACTION_ALREADY_STARTED` / `TRANSACTION_NOT_STARTED` / `INVALID_DATA` |
-| outras `ValidationError`                                        | `FIELD_NOT_FOUND`, `INVALID_QUERY` ou `INVALID_DATA`, conforme a causa     |
-| `timeoutMs` da transação estourado                              | `TIMEOUT`                                                                  |
-| qualquer outro erro de driver                                   | `UNKNOWN`                                                                  |
-
 Erros que não vêm do Mikro ORM (como um `UnauthorizedException` lançado pelo seu código dentro de uma transação) são devolvidos intactos, e um `VSRepoAdapterError` nunca é embrulhado duas vezes.
 
 ## Logging
@@ -475,6 +431,6 @@ O adapter usa o `VSLogger` (do `vsrepo`) internamente. Defina o `logLevel` para 
 ## Requisitos
 
 - `vsrepo` ^3.0.0-dev.11
-- `@mikro-orm/sql` ^7.2.13 (e um driver, como o `@mikro-orm/postgresql`)
+- `@mikro-orm/sql` ^7.2.16 (e um driver, como o `@mikro-orm/postgresql`)
 - Node.js `>=22`
 - Um banco PostgreSQL, MySQL, MariaDB, SQLite, SQL Server ou Oracle
