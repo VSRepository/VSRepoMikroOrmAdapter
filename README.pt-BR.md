@@ -53,10 +53,10 @@ Implementação de `VSRepoAdapter` para o [VSRepository v3](https://github.com/V
 ## Instalação
 
 ```bash
-npm install vsrepo@dev @mikro-orm/core @mikro-orm/postgresql @vsrepo/mikro-orm-adapter
+npm install vsrepo@dev @mikro-orm/core @mikro-orm/postgresql @vsrepo/mikro-orm-adapter@dev
 ```
 
-Troque `@mikro-orm/postgresql` pelo driver do seu banco. O adapter tem o `@mikro-orm/sql` como peer dependency, que todo driver SQL já traz. Enquanto o VSRepository v3 está em desenvolvimento, instale o `vsrepo` com a tag `dev`.
+Troque `@mikro-orm/postgresql` pelo driver do seu banco. O adapter tem o `@mikro-orm/sql` como peer dependency, que todo driver SQL já traz. Enquanto o VSRepository v3 está em desenvolvimento, instale o `vsrepo` e o `@vsrepo/mikro-orm-adapter` com a tag `dev`.
 
 ## Uso básico
 
