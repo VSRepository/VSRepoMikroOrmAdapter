@@ -6,6 +6,30 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [0.1.4] - 2026-12-22
+
+### Added
+
+- **`detachDbClient()`.** Implements the optional static hook of the `vsrepo` contract: it returns a fork of the given `EntityManager` (the root one or a transaction one) that ignores Mikro ORM's `TransactionContext` and `RequestContext`, so it takes part in no transaction, runs its queries on a connection of its own and can't see what the active transaction hasn't committed, and a transaction opened from it (with `execInTransaction` or `runInTransaction({ db })`) is a new, independent one instead of a save point of the active transaction. Its identity map starts empty. It is what fixes the `REQUIRES_NEW` and `NOT_SUPPORTED` propagations of `@vsrepo/nestjs`, which used to run inside the active transaction (as a save point, and in it, respectively) because Mikro ORM propagates the transaction through the async context: `getDbClient()` returns `em.getContext()`, which is the active transaction, and `em.transactional()` starts from it
+
+### Changed
+
+- `vsrepo` peer dependency updated to `^3.0.0-dev.12`
+
+---
+
+## [0.1.4] - 2026-12-22 (Português)
+
+### Adicionado
+
+- **`detachDbClient()`.** Implementa o hook estático opcional do contrato do `vsrepo`: retorna um fork do `EntityManager` recebido (o raiz ou um de transação) que ignora o `TransactionContext` e o `RequestContext` do Mikro ORM, então ele não participa de nenhuma transação, roda suas queries numa conexão própria e não enxerga o que a transação ativa ainda não comitou, e uma transação aberta a partir dele (com `execInTransaction` ou `runInTransaction({ db })`) é nova e independente, em vez de um savepoint da transação ativa. O identity map dele começa vazio. É o que corrige as propagations `REQUIRES_NEW` e `NOT_SUPPORTED` do `@vsrepo/nestjs`, que rodavam dentro da transação ativa (como savepoint e nela mesma, respectivamente) porque o Mikro ORM propaga a transação pelo contexto assíncrono: o `getDbClient()` retorna o `em.getContext()`, que é a transação ativa, e o `em.transactional()` parte dela
+
+### Alterado
+
+- A peer dependency `vsrepo` foi atualizada para a `^3.0.0-dev.12`
+
+---
+
 ## [0.1.3] - 2026-12-20
 
 ### Added
