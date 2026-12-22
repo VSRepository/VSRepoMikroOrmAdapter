@@ -957,6 +957,86 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                 expect(await books().count()).toBe(7);
             });
 
+            // A database with a single connection (or whose reads block on the writer's locks) can't run a query
+            // outside an open transaction until it ends, so these need `isolatedReadsDuringTransaction`.
+            describe.skipIf(!capabilities.isolatedReadsDuringTransaction)("detachDbClient", () => {
+                const detach = (db: SqlEntityManager) => VSRepoMikroOrmAdapter.detachDbClient(db);
+
+                for (const source of ["root", "transaction"] as const) {
+                    describe(`from the ${source} EntityManager`, () => {
+                        const detachFrom = (tx: SqlEntityManager) => detach(source === "root" ? orm.em : tx);
+
+                        it("should not see the uncommitted writes of the active transaction", async () => {
+                            await books().runInTransaction(async tx => {
+                                await books().create({ title: "Uncommitted", pages: 1 }, { db: tx });
+
+                                expect(await books().count(undefined, { db: detachFrom(tx) })).toBe(6);
+                            });
+                        });
+
+                        it("should keep its writes when the active transaction rolls back", async () => {
+                            class DomainError extends Error {}
+
+                            const error = await catchError(
+                                books().runInTransaction(async tx => {
+                                    await books().create({ title: "Rolled back", pages: 1 }, { db: tx });
+                                    await books().create({ title: "Detached", pages: 1 }, { db: detachFrom(tx) });
+
+                                    throw new DomainError("business rule");
+                                }),
+                            );
+
+                            expect(error).toBeInstanceOf(DomainError);
+                            expect(await books().count({ title: "Detached" })).toBe(1);
+                            expect(await books().count({ title: "Rolled back" })).toBe(0);
+                        });
+
+                        it("should open a new, independent transaction through execInTransaction", async () => {
+                            class DomainError extends Error {}
+
+                            const error = await catchError(
+                                books().runInTransaction(async tx => {
+                                    await books().create({ title: "Rolled back", pages: 1 }, { db: tx });
+
+                                    await VSRepoMikroOrmAdapter.execInTransaction(detachFrom(tx), async inner => {
+                                        expect(inner.isInTransaction()).toBe(true);
+                                        expect(inner.getTransactionContext()).not.toBe(tx.getTransactionContext());
+                                        // a save point would see the write of the outer transaction
+                                        expect(await books().count(undefined, { db: inner })).toBe(6);
+
+                                        await books().create({ title: "Independent", pages: 1 }, { db: inner });
+                                    });
+
+                                    throw new DomainError("business rule");
+                                }),
+                            );
+
+                            expect(error).toBeInstanceOf(DomainError);
+                            expect(await books().count({ title: "Independent" })).toBe(1);
+                            expect(await books().count({ title: "Rolled back" })).toBe(0);
+                        });
+
+                        it("should leave the active transaction untouched when the independent one fails", async () => {
+                            await books().runInTransaction(async tx => {
+                                await books().create({ title: "Outer", pages: 1 }, { db: tx });
+
+                                await codeOf(
+                                    VSRepoMikroOrmAdapter.execInTransaction(detachFrom(tx), async inner => {
+                                        await books().create({ title: "Independent", pages: 1 }, { db: inner });
+                                        await authors().create({ name: "Ana" }, { db: inner });
+                                    }),
+                                );
+
+                                expect(await books().count(undefined, { db: tx })).toBe(7);
+                            });
+
+                            expect(await books().count({ title: "Outer" })).toBe(1);
+                            expect(await books().count({ title: "Independent" })).toBe(0);
+                        });
+                    });
+                }
+            });
+
             it.skipIf(capabilities.isolationLevels.length === 0)(
                 "should ignore the isolation level of a nested transaction",
                 async () => {

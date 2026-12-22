@@ -33,7 +33,7 @@
   },
   "peerDependencies": {
     "@mikro-orm/sql": "^7.2.16",
-    "vsrepo": "^3.0.0-dev.11"
+    "vsrepo": "^3.0.0-dev.12"
   },
   "exports": {
     ".": {

@@ -118,6 +118,26 @@ export class VSRepoMikroOrmAdapter<
         return await runMikroOrmTransaction(db, fn, options, "execInTransaction");
     }
 
+    /**
+     * Returns an `EntityManager` that works outside of any active transaction, from `db` (the root `EntityManager`
+     * or a transaction one).
+     *
+     * Mikro ORM resolves an `EntityManager` to the transaction active in the async context (`TransactionContext`),
+     * so while a transaction is open even the root `EntityManager` keeps running inside it, and its `transactional()`
+     * opens a save point in it. The returned one is a fork that ignores that context (and the `RequestContext`): it
+     * takes part in no transaction, runs its queries on a connection of its own, can't see what the active
+     * transaction hasn't committed, and a transaction opened from it (with `execInTransaction` or
+     * `runInTransaction({ db })`) is a new, independent one. Its identity map starts empty, so it never holds
+     * uncommitted entities of the active transaction.
+     *
+     * It is what `@vsrepo/nestjs` uses for the `REQUIRES_NEW` and `NOT_SUPPORTED` propagations. On databases with a
+     * single connection (SQLite, SQL.js, libSQL, PGlite), running a query on it while a transaction is open waits for
+     * that transaction to end.
+     */
+    static override detachDbClient(db: SqlEntityManager): SqlEntityManager {
+        return db.fork({ disableContextResolution: true, clear: true, useContext: false });
+    }
+
     private getQuotedColumnName(propertyName: any): string {
         const property = this.entityMetadata.properties[propertyName];
         const platform = this.em.getPlatform();

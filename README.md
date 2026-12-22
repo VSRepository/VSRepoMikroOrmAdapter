@@ -40,6 +40,7 @@
 - [Transactions](#transactions)
     - [Nested transactions](#nested-transactions)
     - [Starting a transaction without an adapter instance (`execInTransaction`)](#starting-a-transaction-without-an-adapter-instance-execintransaction)
+    - [Working outside of the active transaction (`detachDbClient`)](#working-outside-of-the-active-transaction-detachdbclient)
     - [Locks in `updateManyReturning` and `deleteManyReturning`](#locks-in-updatemanyreturning-and-deletemanyreturning)
 - [`adapterOptions`](#adapteroptions)
 - [Errors](#errors)
@@ -369,6 +370,25 @@ await userRepository.transaction(async tx => {
 ### Starting a transaction without an adapter instance (`execInTransaction`)
 
 `runInTransaction` (and `repository.transaction`) is an instance method — it opens the transaction on the `EntityManager` the adapter was built with, unless you pass another one in `db`. When you don't have an adapter/repository instance at hand, use the **static** `execInTransaction`, which takes the `EntityManager` explicitly (or a transaction, to nest inside it).
+
+### Working outside of the active transaction (`detachDbClient`)
+
+Mikro ORM propagates the active transaction through the async context: `em.getContext()` returns the transaction's `EntityManager` while one is open, and that is what `getDbClient()` returns and what `em.transactional()` starts from. So inside a transaction even the root `EntityManager` keeps running in it, and a `transaction()`/`execInTransaction()` opened from it becomes a save point of the active transaction. The **static** `detachDbClient(db)` returns an `EntityManager` that ignores that context: a fork that takes part in no transaction, runs its queries on a connection of its own and can't see what the active transaction hasn't committed. A transaction opened from it is a new, independent one. It accepts the root `EntityManager` or a transaction one, and its identity map starts empty.
+
+```typescript
+await userRepository.transaction(async tx => {
+    await userRepository.save(user, { db: tx });
+
+    const detached = VSRepoMikroOrmAdapter.detachDbClient(tx);
+
+    // Commits on its own, even if `tx` rolls back afterwards, and can't see `user` until `tx` commits.
+    await VSRepoMikroOrmAdapter.execInTransaction(detached, async independent => {
+        await auditLogRepository.create({ action: "user.save.attempt" }, { db: independent });
+    });
+});
+```
+
+It is what [`@vsrepo/nestjs`](https://github.com/VSRepository/VSRepositoryNestJS) uses for the `REQUIRES_NEW` and `NOT_SUPPORTED` propagations of `@Transactional`. On databases with a single connection (SQLite, SQL.js, libSQL, PGlite), a query run on it while a transaction is open waits for that transaction to end, so an independent transaction opened inside another one never starts.
 
 ### Locks in `updateManyReturning` and `deleteManyReturning`
 
