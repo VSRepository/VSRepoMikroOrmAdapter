@@ -199,7 +199,8 @@ Things to know:
 
 The `see` of `relationsConfig` and `relationsOptions` (see [Soft-delete in loaded relations](https://github.com/VSRepository/VSRepository/blob/main/docs/base-methods.md#soft-delete-in-loaded-relations)) reaches the adapter as the `where` of the relation, so everything above applies to it, including the relations that the same `EntityManager` has already loaded.
 
-- A soft-deleted to-one relation is loaded as `null` and its parent is still returned. Saving the loaded entity doesn't unlink the hidden records, neither in to-one nor in to-many relations.
+- A soft-deleted to-one relation is loaded as `null` and its parent is still returned. Saving the loaded entity with the same `EntityManager` doesn't unlink the hidden records, neither in to-one nor in to-many relations.
+- **With another `EntityManager`, it does.** Saving a copy that has the relation as `null` (e.g. a record sent to the client as JSON and received back in another request) unlinks the hidden record, or deletes it with `orphanRemoval`. Leave the relation out of the data, or load it with `see: "all"` before editing.
 - Assigning a list to a collection replaces it (see [Assigning collections on update](#assigning-collections-on-update)). If the collection hadn't been loaded by the same `EntityManager`, the hidden records that aren't in the list are unlinked too (or deleted, with `orphanRemoval`).
 
 An entity is identified by its class, even when the adapter receives its name or schema. Embedded properties have no repository, so `see` can't be applied to them.
