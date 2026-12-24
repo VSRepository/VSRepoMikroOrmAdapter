@@ -60,30 +60,28 @@ export class VSRepoMikroOrmAdapter<
     private readonly provider: MikroOrmProvider;
     private readonly supportsStandaloneOffset: boolean;
     private readonly logger: VSLogger;
+    private readonly contextName?: string;
 
     constructor(em: Em, config: MikroOrmConfig<Entity>) {
         super();
 
         this.defaultEm = em;
         this.entity = config.entity;
+        this.contextName = config.contextName;
+
+        const globalConfig = VSRepoMikroOrmAdapter.globalConfigs.get(this.contextName) ?? {};
 
         this.entityMetadata = em.getMetadata(this.entity);
 
         this.pkProp = this.entityMetadata.getPrimaryProp();
 
-        this.escapeLikeWildcards =
-            config.escapeLikeWildcards ?? VSRepoMikroOrmAdapter.globalConfig.escapeLikeWildcards ?? false;
+        this.escapeLikeWildcards = config.escapeLikeWildcards ?? globalConfig.escapeLikeWildcards ?? false;
         this.manyReturningLockMode =
-            config.manyReturningLockMode ??
-            VSRepoMikroOrmAdapter.globalConfig.manyReturningLockMode ??
-            LockMode.PESSIMISTIC_WRITE;
+            config.manyReturningLockMode ?? globalConfig.manyReturningLockMode ?? LockMode.PESSIMISTIC_WRITE;
 
-        this.provider = resolveProvider(
-            em.getPlatform(),
-            config.provider ?? VSRepoMikroOrmAdapter.globalConfig.provider,
-        );
+        this.provider = resolveProvider(em.getPlatform(), config.provider ?? globalConfig.provider);
         this.logger = new VSLogger(
-            config.logLevel ?? VSRepoMikroOrmAdapter.globalConfig.logLevel ?? VSLogLevel.WARN,
+            config.logLevel ?? globalConfig.logLevel ?? VSLogLevel.WARN,
             `<${this.entityMetadata.className}>` + this.constructor.name + "Logger",
         );
 
@@ -95,15 +93,19 @@ export class VSRepoMikroOrmAdapter<
         );
     }
 
-    private static globalConfig: MikroOrmGlobalConfig = {};
+    /** Global configs by context name. The default context has no name (`undefined`). */
+    private static readonly globalConfigs = new Map<string | undefined, MikroOrmGlobalConfig>();
 
     /**
      * Sets defaults (`provider`, `escapeLikeWildcards`, `manyReturningLockMode`, `logLevel`) for every adapter
      * created **after** this call. It replaces the previous global config, and the config passed to each adapter's
      * constructor takes precedence.
+     *
+     * @param contextName Only applies to the adapters with the same `contextName`. Without it, applies to the ones
+     * that don't have a `contextName`.
      */
-    static override setGlobalConfig(globalConfig: MikroOrmGlobalConfig): void {
-        this.globalConfig = globalConfig;
+    static override setGlobalConfig(globalConfig: MikroOrmGlobalConfig, contextName?: string): void {
+        this.globalConfigs.set(contextName, globalConfig);
     }
 
     /**
@@ -1346,10 +1348,21 @@ export class VSRepoMikroOrmAdapter<
 
     /**
      * Returns the scalar fields and relations of the entity, from MikroORM's metadata, so `VSRepository` can validate
-     * the field names of dynamic methods. Embedded properties are described as to-one relations.
+     * the field names of dynamic methods and apply soft delete to the loaded relations. Embedded properties are
+     * described as to-one relations.
      */
     override getEntityFields(): VSRepoEntityFields {
         return describeEntityFields(this.entityMetadata);
+    }
+
+    /** Returns the class of the entity, even when the adapter was configured with its name or schema. */
+    getEntityReference(): unknown {
+        return this.entityMetadata.class;
+    }
+
+    /** Returns the `contextName` of the config, which the repository uses when it doesn't have one. */
+    override getContextName(): string | undefined {
+        return this.contextName;
     }
 
     /**

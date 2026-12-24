@@ -221,6 +221,33 @@ describe("VSRepoMikroOrmAdapter - getEntityFields", () => {
         ]);
     });
 
+    describe("getEntityReference", () => {
+        it("should be the class, whether the entity is given as a class, a name or a schema", () => {
+            const referenceOf = (entity: any) =>
+                new VSRepoMikroOrmAdapter<User>(orm.em.fork(), { entity }).getEntityReference();
+
+            expect(referenceOf(User)).toBe(User);
+            expect(referenceOf("User")).toBe(User);
+            expect(referenceOf(UserSchema)).toBe(User);
+        });
+
+        it("should match the entityReference of the relations to the entity", () => {
+            const { relations } = userAdapter().getEntityFields();
+
+            expect(relations!.posts!.entityReference).toBe(postAdapter().getEntityReference());
+            expect(postAdapter().getEntityFields().relations!.author!.entityReference).toBe(
+                userAdapter().getEntityReference(),
+            );
+            expect(relations!.boss!.entityReference).toBe(User);
+            expect(relations!.tags!.entityReference).toBe(Tag);
+            expect(relations!.passport!.entityReference).toBe(Passport);
+        });
+
+        it("should leave the entityReference out of embedded properties", () => {
+            expect(userAdapter().getEntityFields().relations!.address).not.toHaveProperty("entityReference");
+        });
+    });
+
     describe("dynamic methods validation", () => {
         it("should accept dynamic methods that match the entity", () => {
             expect(() => new ValidUserRepository(userAdapter())).not.toThrow();
@@ -305,7 +332,7 @@ describe("VSRepoMikroOrmAdapter - getEntityFields", () => {
         it("should let the validation be disabled", () => {
             class LooseRepository extends VSRepository<User, number> {
                 constructor(adapter: VSRepoMikroOrmAdapter<User>) {
-                    super({ adapter, logLevel: VSLogLevel.NONE, validateDynamicMethods: false });
+                    super({ adapter, logLevel: VSLogLevel.NONE, validateDynamicMethods: false, registerEntity: false });
                 }
 
                 @DynamicMethod()

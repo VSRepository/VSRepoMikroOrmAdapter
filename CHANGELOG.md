@@ -6,6 +6,32 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Soft delete in loaded relations.** Implements `getEntityReference()`, now required by the `vsrepo` contract, and reports the `entityReference` of each relation in `getEntityFields()`, so the `see` of `relationsConfig` and `relationsOptions` works. The entity is identified by its class, whether the adapter receives the class, the name or the schema; embedded properties have no reference
+- **Contexts.** `contextName` option in the adapter config, returned by `getContextName()` and used by the repository when it doesn't have its own, and optional second argument in `setGlobalConfig(config, contextName?)`, with one global config per context
+
+### Documentation
+
+- Documented that Mikro ORM doesn't filter again a relation already loaded by the same `EntityManager`, and how to load it again
+
+---
+
+## [Unreleased] (Português)
+
+### Adicionado
+
+- **Soft delete nas relations carregadas.** Implementa o `getEntityReference()`, agora obrigatório no contrato do `vsrepo`, e informa o `entityReference` de cada relation no `getEntityFields()`, para que o `see` do `relationsConfig` e do `relationsOptions` funcione. A entidade é identificada pela classe dela, quer o adapter receba a classe, o nome ou o schema; propriedades embedded não têm referência
+- **Contextos.** Option `contextName` na config do adapter, retornada pelo `getContextName()` e usada pelo repository quando ele não tem um próprio, e segundo argumento opcional no `setGlobalConfig(config, contextName?)`, com uma config global por contexto
+
+### Documentação
+
+- Documentado que o Mikro ORM não filtra de novo uma relation já carregada pelo mesmo `EntityManager`, e como carregá-la de novo
+
+---
+
 ## [0.1.4] - 2026-12-22
 
 ### Added

@@ -29,6 +29,7 @@ Implementação de `VSRepoAdapter` para o [VSRepository v3](https://github.com/V
     - [`where`](#where)
     - [`select` e `relations`](#select-e-relations)
     - [`relationsOptions`](#relationsoptions)
+    - [Soft delete nas relations carregadas](#soft-delete-nas-relations-carregadas)
     - [Ordenação e paginação](#ordenação-e-paginação)
     - [Validação dos métodos dinâmicos](#validação-dos-métodos-dinâmicos)
 - [Escrita](#escrita)
@@ -96,6 +97,7 @@ new MikroOrmAdapter(em, {
     escapeLikeWildcards: false, // opcional — padrão: false
     manyReturningLockMode: LockMode.PESSIMISTIC_WRITE, // opcional — padrão: PESSIMISTIC_WRITE
     logLevel: VSLogLevel.WARN, // opcional — padrão: VSLogLevel.WARN
+    contextName: "analytics", // opcional — padrão: o contexto padrão
 });
 ```
 
@@ -110,6 +112,7 @@ Na construção, o adapter lê o metadata da entidade e resolve o provider do ba
 | `escapeLikeWildcards`   | Escapa `%`, `_` e `\` no valor de `contains`, `startsWith` e `endsWith`, para que sejam comparados literalmente (`contains: "100%"` só acha textos com o caractere `%`). O `like` nunca é escapado; para ele, use o helper exportado `escapeLikePattern`. Veja as [limitações](#limitações-por-provider). |
 | `manyReturningLockMode` | Lock mode da query que seleciona as linhas no `updateManyReturning`, no `deleteManyReturning` e nos métodos numéricos `*ManyReturning`. Veja [Locks](#locks-no-updatemanyreturning-e-no-deletemanyreturning). `LockMode.OPTIMISTIC` não é aceito.                                                         |
 | `logLevel`              | Nível mínimo de log do `VSLogger` do adapter. Veja [Logging](#logging).                                                                                                                                                                                                                                   |
+| `contextName`           | Contexto ao qual o adapter pertence, para aplicações com mais de um banco. Ele define qual [config global](#config-global) é usada e é o `contextName` padrão do repository (veja [Contextos](https://github.com/VSRepository/VSRepository/blob/main/docs/base-methods.pt-BR.md#contextos)).              |
 
 ## Config global
 
@@ -126,6 +129,7 @@ MikroOrmAdapter.setGlobalConfig({ logLevel: VSLogLevel.INFO, manyReturningLockMo
 - Só afeta adapters criados **depois** da chamada, então chame antes de instanciar seus repositórios.
 - Cada chamada **substitui** a config global anterior.
 - Um valor definido na config do próprio adapter sempre vence o global.
+- O segundo argumento, opcional, é o nome de um contexto: `setGlobalConfig(config, "analytics")` só vale para os adapters com `contextName: "analytics"`, que não herdam nada do contexto padrão.
 
 ## Leitura
 
@@ -188,6 +192,17 @@ O que vale saber:
 - O `where` filtra os registros **carregados**, não os pais: todo pai continua voltando, só com os registros relacionados que casam. Para filtrar os pais pelas relations deles, use `_some`/`_every`/`_none` no `where` principal.
 - Quando alguma relation tem `where`, as relations são carregadas com a estratégia `select-in`: com `JOIN` (o padrão do Mikro ORM para to-one), o filtro dividiria o `JOIN` do `where` principal e deixaria de fora registros que ele selecionou.
 - As options de uma relation que não está sendo carregada são ignoradas: o `relationsOptions` configura uma relation, não a carrega.
+
+- O Mikro ORM não filtra de novo uma relation que o mesmo `EntityManager` já carregou: uma segunda chamada com outro `where` devolve os registros da primeira. Para carregá-la de novo, passe `adapterOptions: { refresh: true }` (descarta alterações que ainda não passaram pelo `flush`) ou `{ disableIdentityMap: true }`, ou use outro fork.
+
+### Soft delete nas relations carregadas
+
+O `see` do `relationsConfig` e do `relationsOptions` (veja [Soft-delete nas relations carregadas](https://github.com/VSRepository/VSRepository/blob/main/docs/base-methods.pt-BR.md#soft-delete-nas-relations-carregadas)) chega ao adapter como o `where` da relation, então tudo o que foi dito acima vale para ele, inclusive sobre as relations que o mesmo `EntityManager` já carregou.
+
+- Uma relation to-one com soft delete é carregada como `null` e o pai dela continua voltando. Salvar a entidade carregada não desvincula os registros escondidos, nem em relations to-one nem em to-many.
+- Atribuir uma lista a uma coleção a substitui (veja [Atribuindo coleções no update](#atribuindo-coleções-no-update)). Se a coleção não tinha sido carregada pelo mesmo `EntityManager`, os registros escondidos que não estão na lista também são desvinculados (ou removidos, com `orphanRemoval`).
+
+Uma entidade é identificada pela classe dela, mesmo quando o adapter recebe o nome ou o schema. Propriedades embedded não têm repository, então o `see` não pode ser aplicado a elas.
 
 ### Ordenação e paginação
 

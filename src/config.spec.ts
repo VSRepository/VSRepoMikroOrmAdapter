@@ -547,6 +547,7 @@ describe("configuração global", () => {
     afterEach(() => {
         vi.restoreAllMocks();
         VSRepoMikroOrmAdapter.setGlobalConfig({});
+        VSRepoMikroOrmAdapter.setGlobalConfig({}, "analytics");
     });
 
     describe("MikroOrmGlobalConfig", () => {
@@ -661,6 +662,29 @@ describe("configuração global", () => {
                     expect.objectContaining({ code: AdapterErrorCode.INVALID_ADAPTER_CONFIG }),
                 );
                 expect(() => repo({ provider: "sqlite" })).not.toThrow();
+            });
+        });
+
+        describe("contextName", () => {
+            const levelOf = (adapter: VSRepoMikroOrmAdapter<Book>): VSLogLevel => (adapter as any).logger.getLogLevel();
+
+            it("should be returned by getContextName", () => {
+                expect(repo().getContextName()).toBeUndefined();
+                expect(repo({ contextName: "analytics" }).getContextName()).toBe("analytics");
+            });
+
+            it("should keep the global config of each context apart", () => {
+                VSRepoMikroOrmAdapter.setGlobalConfig({ logLevel: VSLogLevel.ERROR });
+                VSRepoMikroOrmAdapter.setGlobalConfig({ logLevel: VSLogLevel.NONE }, "analytics");
+
+                expect(levelOf(repo())).toBe(VSLogLevel.ERROR);
+                expect(levelOf(repo({ contextName: "analytics" }))).toBe(VSLogLevel.NONE);
+            });
+
+            it("should not inherit from the default context", () => {
+                VSRepoMikroOrmAdapter.setGlobalConfig({ logLevel: VSLogLevel.ERROR });
+
+                expect(levelOf(repo({ contextName: "other" }))).toBe(VSLogLevel.WARN);
             });
         });
 
