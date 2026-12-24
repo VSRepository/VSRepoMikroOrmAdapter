@@ -1,7 +1,8 @@
 import { EntitySchema, LockMode } from "@mikro-orm/sql";
 import type { Opt, SqlEntityManager } from "@mikro-orm/sql";
-import { AdapterErrorCode, VSRepoAdapterError } from "vsrepo";
-import type { VSRepoIsolationLevel } from "vsrepo";
+import { AdapterErrorCode, EnableSoftDelete, VSRepoAdapterError, VSRepository } from "vsrepo";
+import type { MethodOptions, SeeMode, VSRepoIsolationLevel, VSRepoRelationsConfig } from "vsrepo";
+import "reflect-metadata";
 import { VSRepoMikroOrmAdapter } from "../../src/mikro-orm.adapter.js";
 import type { MikroOrmProvider } from "../../src/types/mikro-orm-provider.type.js";
 
@@ -69,6 +70,7 @@ export interface AdapterIntegrationConfig {
 export class Author {
     id!: number;
     name!: string;
+    deletedAt?: Date | null;
     books?: Book[];
 }
 
@@ -78,7 +80,22 @@ export class Book {
     pages!: number;
     published: Opt<boolean> = false;
     publishedAt?: Date | null;
+    deletedAt?: Date | null;
     author?: Author | null;
+}
+
+@EnableSoftDelete("deletedAt")
+class AuthorRepository extends VSRepository<Author, number> {
+    constructor(adapter: VSRepoMikroOrmAdapter<Author>, relationsConfig?: VSRepoRelationsConfig<Author>) {
+        super({ adapter, relationsConfig });
+    }
+}
+
+@EnableSoftDelete("deletedAt")
+class BookRepository extends VSRepository<Book, number> {
+    constructor(adapter: VSRepoMikroOrmAdapter<Book>, relationsConfig?: VSRepoRelationsConfig<Book>) {
+        super({ adapter, relationsConfig });
+    }
 }
 
 /** Fresh schemas for each ORM instance (Mikro ORM mutates the metadata it discovers). */
@@ -88,6 +105,7 @@ export function createIntegrationEntities(): EntitySchema<any>[] {
         properties: {
             id: { type: "number", primary: true },
             name: { type: "string", length: 100, unique: true },
+            deletedAt: { type: "Date", nullable: true },
             books: { kind: "1:m", entity: () => Book, mappedBy: "author" },
         },
     });
@@ -100,6 +118,7 @@ export function createIntegrationEntities(): EntitySchema<any>[] {
             pages: { type: "number" },
             published: { type: "boolean", default: false },
             publishedAt: { type: "Date", nullable: true, length: 3 },
+            deletedAt: { type: "Date", nullable: true },
             author: { kind: "m:1", entity: () => Author, nullable: true },
         },
     });
@@ -435,6 +454,203 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                 });
 
                 expect(result.map(a => (a.books as unknown as Book[]).map(b => b.title))).toEqual([["beta"], [], []]);
+            });
+        });
+
+        describe("soft delete in loaded relations", () => {
+            /** Both repositories on the same `EntityManager`, as in a request. */
+            const createRepositories = (config?: {
+                author?: VSRepoRelationsConfig<Author>;
+                book?: VSRepoRelationsConfig<Book>;
+            }) => {
+                const em = orm.em.fork();
+
+                return {
+                    authorRepository: new AuthorRepository(
+                        new VSRepoMikroOrmAdapter<Author>(em, { entity: Author }),
+                        config?.author,
+                    ),
+                    bookRepository: new BookRepository(
+                        new VSRepoMikroOrmAdapter<Book>(em, { entity: Book }),
+                        config?.book,
+                    ),
+                };
+            };
+
+            const active = { author: { books: { see: "active" } }, book: { author: { see: "active" } } } as const;
+
+            const loadBooks = (see: SeeMode): MethodOptions<Author> => ({
+                relations: { books: true },
+                relationsOptions: { books: { see } },
+            });
+
+            const loadedTitles = (author: Author | null) => titlesOf([...(author!.books as unknown as Book[])]);
+
+            /** Name of the author stored for each book, read by a new `EntityManager` and without any filter. */
+            const authorNameOf = async (title: string) => {
+                const [book] = await books().findMany({ title }, { relations: { author: true } });
+
+                return book!.author?.name;
+            };
+
+            // Ana has "Alpha" and "beta" (soft-deleted); Bob is soft-deleted and has "Gamma"
+            beforeEach(async () => {
+                const { authorRepository, bookRepository } = createRepositories();
+
+                await bookRepository.softDelete({ title: "beta" });
+                await authorRepository.softDelete({ name: "Bob" });
+            });
+
+            it("should load every related record by default", async () => {
+                const { authorRepository, bookRepository } = createRepositories();
+
+                const ana = await authorRepository.findOne({ name: "Ana" }, { relations: { books: true } });
+                const gamma = await bookRepository.findOne({ title: "Gamma" }, { relations: { author: true } });
+
+                expect(loadedTitles(ana)).toEqual(["Alpha", "beta"]);
+                expect(gamma!.author!.name).toBe("Bob");
+            });
+
+            it("should apply relationsConfig to a to-many relation without touching the parents", async () => {
+                const { authorRepository } = createRepositories(active);
+
+                const result = await authorRepository.find(
+                    {},
+                    { relations: { books: true }, see: "all", order: { name: "asc" } },
+                );
+
+                expect(result.map(a => a.name)).toEqual(["Ana", "Bob", "Cy"]);
+                expect(result.map(loadedTitles)).toEqual([["Alpha"], ["Gamma"], []]);
+            });
+
+            it("should load a soft-deleted to-one relation as null and keep its parent", async () => {
+                const { bookRepository } = createRepositories(active);
+
+                const result = await bookRepository.find(
+                    { title: { in: ["Alpha", "Gamma"] } },
+                    { relations: { author: true }, order: { title: "asc" } },
+                );
+
+                expect(result.map(b => [b.title, b.author?.name ?? null])).toEqual([
+                    ["Alpha", "Ana"],
+                    ["Gamma", null],
+                ]);
+            });
+
+            it("should let the call override relationsConfig", async () => {
+                const titles = async (see: SeeMode) =>
+                    loadedTitles(
+                        await createRepositories(active).authorRepository.findOne({ name: "Ana" }, loadBooks(see)),
+                    );
+
+                expect(await titles("active")).toEqual(["Alpha"]);
+                expect(await titles("removed")).toEqual(["beta"]);
+                expect(await titles("all")).toEqual(["Alpha", "beta"]);
+            });
+
+            it("should apply to the relations loaded through select", async () => {
+                const { authorRepository } = createRepositories(active);
+
+                const ana = await authorRepository.findOne(
+                    { name: "Ana" },
+                    { select: { name: true, books: { title: true } } },
+                );
+
+                expect(loadedTitles(ana)).toEqual(["Alpha"]);
+            });
+
+            it("should be combined with the where, order and pagination of the relation", async () => {
+                await books().createMany(
+                    [150, 200, 250].map(pages => ({ title: `Extra ${pages}`, pages, author: undefined })),
+                );
+                const ana = await authors().findOneOrThrow({ name: "Ana" });
+                await books().updateMany({ title: { startsWith: "Extra" } }, { author: ana.id as any });
+
+                const { authorRepository } = createRepositories(active);
+                const result = await authorRepository.findOne(
+                    { name: "Ana" },
+                    {
+                        relations: { books: true },
+                        relationsOptions: {
+                            // "beta" (300) would be the first one if it wasn't soft-deleted
+                            books: {
+                                where: { pages: { gt: 100 } },
+                                order: { pages: "desc" },
+                                pagination: { limit: 2 },
+                            },
+                        },
+                    },
+                );
+
+                expect((result!.books as Book[]).map(b => b.title)).toEqual(["Extra 250", "Extra 200"]);
+            });
+
+            it("should apply the relationsConfig of the related repository to a nested relation", async () => {
+                const { bookRepository } = createRepositories({ author: active.author });
+
+                const alpha = await bookRepository.findOne(
+                    { title: "Alpha" },
+                    { relations: { author: { books: true } } },
+                );
+
+                expect(alpha!.author!.name).toBe("Ana");
+                expect(loadedTitles(alpha!.author!)).toEqual(["Alpha"]);
+            });
+
+            it("should not unlink a hidden to-one relation when the loaded record is saved", async () => {
+                const { bookRepository } = createRepositories(active);
+
+                const gamma = await bookRepository.findOne({ title: "Gamma" }, { relations: { author: true } });
+                expect(gamma!.author ?? null).toBeNull();
+
+                gamma!.pages = 51;
+                await bookRepository.save(gamma!);
+
+                expect((await books().findOneOrThrow({ title: "Gamma" })).pages).toBe(51);
+                expect(await authorNameOf("Gamma")).toBe("Bob");
+            });
+
+            it("should not unlink the hidden records of a to-many relation when the loaded record is saved", async () => {
+                const { authorRepository } = createRepositories(active);
+
+                const ana = await authorRepository.findOne({ name: "Ana" }, { relations: { books: true } });
+                expect(loadedTitles(ana)).toEqual(["Alpha"]);
+
+                ana!.name = "Ana Maria";
+                await authorRepository.save(ana!);
+
+                expect(await authorNameOf("Alpha")).toBe("Ana Maria");
+                expect(await authorNameOf("beta")).toBe("Ana Maria");
+            });
+
+            it("should load the hidden records in merge() unless applyOnMerge is on", async () => {
+                const merge = async (applyOnMerge?: boolean) => {
+                    const { authorRepository } = createRepositories({
+                        author: { books: { see: "active", applyOnMerge } },
+                    });
+
+                    return loadedTitles(
+                        await authorRepository.merge({ name: "Ana" }, { name: "x" }, { relations: { books: true } }),
+                    );
+                };
+
+                expect(await merge()).toEqual(["Alpha", "beta"]);
+                expect(await merge(true)).toEqual(["Alpha"]);
+            });
+
+            it("should need refresh to change what a relation already loaded by the EntityManager shows", async () => {
+                const { authorRepository } = createRepositories();
+                const load = async (see: SeeMode, refresh?: boolean) =>
+                    loadedTitles(
+                        await authorRepository.findOne(
+                            { name: "Ana" },
+                            { ...loadBooks(see), adapterOptions: { refresh } },
+                        ),
+                    );
+
+                expect(await load("all")).toEqual(["Alpha", "beta"]);
+                expect(await load("active")).toEqual(["Alpha", "beta"]);
+                expect(await load("active", true)).toEqual(["Alpha"]);
             });
         });
 

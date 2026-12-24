@@ -70,6 +70,9 @@ export function describeEntityFields(meta: EntityMetadata): VSRepoEntityFields {
         if (kind) relation.kind = kind;
 
         if (target) {
+            // An embeddable has no repository, so it can't be referenced.
+            if (isEntityRelation(prop)) relation.entityReference = target.class;
+
             relation.scalarFields = () => [
                 ...scalarFieldsOf(target),
                 ...Object.values(target.properties)

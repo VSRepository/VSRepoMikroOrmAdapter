@@ -29,6 +29,7 @@
     - [`where`](#where)
     - [`select` and `relations`](#select-and-relations)
     - [`relationsOptions`](#relationsoptions)
+    - [Soft delete in loaded relations](#soft-delete-in-loaded-relations)
     - [Order and pagination](#order-and-pagination)
     - [Validation of dynamic methods](#validation-of-dynamic-methods)
 - [Writing](#writing)
@@ -96,6 +97,7 @@ new MikroOrmAdapter(em, {
     escapeLikeWildcards: false, // optional — default: false
     manyReturningLockMode: LockMode.PESSIMISTIC_WRITE, // optional — default: PESSIMISTIC_WRITE
     logLevel: VSLogLevel.WARN, // optional — default: VSLogLevel.WARN
+    contextName: "analytics", // optional — default: the default context
 });
 ```
 
@@ -110,6 +112,7 @@ At construction, the adapter reads the entity metadata and resolves the database
 | `escapeLikeWildcards`   | Escapes `%`, `_` and `\` in the value of `contains`, `startsWith` and `endsWith`, so they are compared literally (`contains: "100%"` only finds texts with the `%` character). `like` is never escaped; for it, use the exported `escapeLikePattern` helper. See [limitations](#provider-specific-limitations). |
 | `manyReturningLockMode` | Lock mode of the query that selects the rows in `updateManyReturning`, `deleteManyReturning` and the numeric `*ManyReturning` methods. See [Locks](#locks-in-updatemanyreturning-and-deletemanyreturning). `LockMode.OPTIMISTIC` isn't accepted.                                                                |
 | `logLevel`              | Minimum log level of the adapter's `VSLogger`. See [Logging](#logging).                                                                                                                                                                                                                                         |
+| `contextName`           | Context the adapter belongs to, for applications with more than one database. It selects the [global config](#global-config) and is the default `contextName` of the repository (see [Contexts](https://github.com/VSRepository/VSRepository/blob/main/docs/base-methods.md#contexts)).                         |
 
 ## Global config
 
@@ -126,6 +129,7 @@ MikroOrmAdapter.setGlobalConfig({ logLevel: VSLogLevel.INFO, manyReturningLockMo
 - It only affects adapters created **after** the call, so call it before instantiating your repositories.
 - Each call **replaces** the previous global config.
 - A value set in an adapter's own config always wins over the global one.
+- The optional second argument is the name of a context: `setGlobalConfig(config, "analytics")` only applies to the adapters with `contextName: "analytics"`, which don't inherit anything from the default context.
 
 ## Reading
 
@@ -188,6 +192,18 @@ Things to know:
 - `where` filters the **loaded** records, not the parent ones: every parent still comes back, with only the matching related records. To filter the parents by their relations, use `_some`/`_every`/`_none` in the top-level `where`.
 - When any relation has a `where`, the relations are loaded with the `select-in` strategy: with `JOIN` (Mikro ORM's default for to-one), the filter would share the `JOIN` of the main `where` and leave out records that it selected.
 - The options of a relation that isn't being loaded are ignored: `relationsOptions` configures a relation, it doesn't load it.
+
+- Mikro ORM doesn't filter again a relation that the same `EntityManager` has already loaded: a second call with another `where` returns the records of the first one. To load it again, pass `adapterOptions: { refresh: true }` (it discards changes that haven't been flushed) or `{ disableIdentityMap: true }`, or use another fork.
+
+### Soft delete in loaded relations
+
+The `see` of `relationsConfig` and `relationsOptions` (see [Soft-delete in loaded relations](https://github.com/VSRepository/VSRepository/blob/main/docs/base-methods.md#soft-delete-in-loaded-relations)) reaches the adapter as the `where` of the relation, so everything above applies to it, including the relations that the same `EntityManager` has already loaded.
+
+- A soft-deleted to-one relation is loaded as `null` and its parent is still returned. Saving the loaded entity with the same `EntityManager` doesn't unlink the hidden records, neither in to-one nor in to-many relations.
+- **With another `EntityManager`, it does.** Saving a copy that has the relation as `null` (e.g. a record sent to the client as JSON and received back in another request) unlinks the hidden record, or deletes it with `orphanRemoval`. Leave the relation out of the data, or load it with `see: "all"` before editing.
+- Assigning a list to a collection replaces it (see [Assigning collections on update](#assigning-collections-on-update)). If the collection hadn't been loaded by the same `EntityManager`, the hidden records that aren't in the list are unlinked too (or deleted, with `orphanRemoval`).
+
+An entity is identified by its class, even when the adapter receives its name or schema. Embedded properties have no repository, so `see` can't be applied to them.
 
 ### Order and pagination
 
@@ -452,7 +468,7 @@ The adapter uses `VSLogger` (from `vsrepo`) internally. Set `logLevel` to contro
 
 ## Requirements
 
-- `vsrepo` ^3.0.0-dev.12
+- `vsrepo` ^3.0.0-dev.13
 - `@mikro-orm/sql` ^7.2.16 (and a driver, such as `@mikro-orm/postgresql`)
 - Node.js `>=22`
 - A PostgreSQL, MySQL, MariaDB, SQLite, SQL Server or Oracle database

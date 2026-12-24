@@ -65,6 +65,14 @@ export interface MikroOrmConfig<T> {
      * @default VSLogLevel.WARN
      */
     logLevel?: VSLogLevel;
+
+    /**
+     * Name of the context the adapter belongs to, for applications with more than one database. It selects the global
+     * config (`setGlobalConfig(config, contextName)`) and is the default `contextName` of the repository.
+     *
+     * default: The default context
+     */
+    contextName?: string;
 }
 
 /**
