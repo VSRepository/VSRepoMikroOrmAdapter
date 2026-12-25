@@ -6,6 +6,20 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- `_with` with a filter that matches `null`, such as `{ author: { _with: { deletedAt: null } } }`, no longer matches the records without the relation
+
+## [Unreleased] (Português)
+
+### Corrigido
+
+- `_with` com um filtro que aceita `null`, como `{ author: { _with: { deletedAt: null } } }`, não traz mais os registros sem a relação
+
+---
+
 ## [0.1.5] - 2026-12-24
 
 ### Added

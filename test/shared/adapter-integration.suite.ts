@@ -1,7 +1,7 @@
 import { EntitySchema, LockMode } from "@mikro-orm/sql";
 import type { Opt, SqlEntityManager } from "@mikro-orm/sql";
 import { AdapterErrorCode, EnableSoftDelete, VSRepoAdapterError, VSRepository } from "vsrepo";
-import type { MethodOptions, SeeMode, VSRepoIsolationLevel, VSRepoRelationsConfig } from "vsrepo";
+import type { MethodOptions, SeeMode, VSRepoIsolationLevel, VSRepoRelationsConfig, VSRepoWhere } from "vsrepo";
 import "reflect-metadata";
 import { VSRepoMikroOrmAdapter } from "../../src/mikro-orm.adapter.js";
 import type { MikroOrmProvider } from "../../src/types/mikro-orm-provider.type.js";
@@ -366,6 +366,8 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                     "beta",
                 ]);
                 expect(await find({ author: null })).toEqual(["Orphan", "Sale 100% off", "Sale 1000 off"]);
+                // A filter that matches `null` can't bring the books without author
+                expect(await find({ author: { _with: { deletedAt: null } } })).toEqual(["Alpha", "Gamma", "beta"]);
             });
 
             it("should filter by a to-many relation", async () => {
@@ -376,6 +378,53 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                 expect(await findAuthors({ books: { _every: { pages: { gt: 60 } } } })).toEqual(["Ana", "Cy"]);
                 expect(await findAuthors({ books: { _some: {} } })).toEqual(["Ana", "Bob"]);
                 expect(await findAuthors({ books: { _none: {} } })).toEqual(["Cy"]);
+            });
+
+            it("should apply AND, OR and NOT inside a to-one filter, also with nested relations", async () => {
+                const either = { OR: [{ name: "Ana" }, { name: { contains: "BO", ignoreCase: true } }] };
+
+                expect(await find({ author: { _with: either } })).toEqual(["Alpha", "Gamma", "beta"]);
+                expect(await find({ author: { _without: either } })).toEqual([
+                    "Orphan",
+                    "Sale 100% off",
+                    "Sale 1000 off",
+                ]);
+                expect(await find({ author: { _with: { NOT: { name: "Ana" } } } })).toEqual(["Gamma"]);
+                expect(
+                    await find({ author: { _with: { AND: [{ books: { _some: { pages: 300 } } }, { name: "Ana" }] } } }),
+                ).toEqual(["Alpha", "beta"]);
+                expect(await books().updateMany({ author: { _with: either } }, { pages: 1 })).toBe(3);
+            });
+
+            it("should apply AND, OR and NOT inside a to-many filter, also with nested relations", async () => {
+                const findAuthors = async (where: any) => namesOf(await authors().findMany({ books: where }));
+                const either = { OR: [{ title: "Gamma" }, { pages: { gt: 200 } }] };
+
+                expect(await findAuthors({ _some: either })).toEqual(["Ana", "Bob"]);
+                expect(await findAuthors({ _none: either })).toEqual(["Cy"]);
+                expect(await findAuthors({ _every: either })).toEqual(["Bob", "Cy"]);
+                expect(await findAuthors({ _some: { AND: [{ published: true }, { pages: 300 }] } })).toEqual(["Ana"]);
+                expect(await findAuthors({ _some: { NOT: { published: true } } })).toEqual(["Bob"]);
+                expect(await findAuthors({ _none: { NOT: { published: true } } })).toEqual(["Ana", "Cy"]);
+                expect(await findAuthors({ _every: { NOT: [{ pages: 100 }, { pages: 50 }] } })).toEqual(["Cy"]);
+                expect(
+                    await findAuthors({ _some: { OR: [{ author: { _with: { name: "Bob" } } }, { pages: 300 }] } }),
+                ).toEqual(["Ana", "Bob"]);
+                expect(
+                    await findAuthors({ _every: { OR: [{ author: { _with: { name: "Bob" } } }, { pages: 300 }] } }),
+                ).toEqual(["Bob", "Cy"]);
+            });
+
+            it("should ignore the soft-deleted records in _every with an OR", async () => {
+                const activeArePublished = {
+                    books: { _every: { OR: [{ published: true }, { deletedAt: { not: null } }] } },
+                };
+
+                expect(namesOf(await authors().findMany(activeArePublished))).toEqual(["Ana", "Cy"]);
+
+                await books().updateMany({ title: "Gamma" }, { deletedAt: new Date() });
+
+                expect(namesOf(await authors().findMany(activeArePublished))).toEqual(["Ana", "Bob", "Cy"]);
             });
         });
 
@@ -521,6 +570,72 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
 
                 expect(result.map(a => a.name)).toEqual(["Ana", "Bob", "Cy"]);
                 expect(result.map(loadedTitles)).toEqual([["Alpha"], ["Gamma"], []]);
+            });
+
+            it("should not replace a filter on the soft-delete field", async () => {
+                const { bookRepository } = createRepositories();
+                const old = { deletedAt: { lte: new Date(Date.now() + 60_000) } };
+
+                expect(await bookRepository.count(old)).toBe(0);
+                expect(await bookRepository.count(old, { see: "removed" })).toBe(1);
+                expect(await bookRepository.deleteMany(old)).toBe(0);
+                expect(await bookRepository.count({}, { see: "all" })).toBe(6);
+                expect(await bookRepository.deleteMany(old, { see: "all" })).toBe(1);
+                expect(await bookRepository.count({}, { see: "all" })).toBe(5);
+            });
+
+            it("should write by the primary key together with the soft-delete filter", async () => {
+                const { bookRepository } = createRepositories();
+                const { id } = (await bookRepository.findOne({ title: "Alpha" }))!;
+                const { id: removedId } = (await bookRepository.findOne({ title: "beta" }, { see: "all" }))!;
+
+                expect((await bookRepository.patch(id, { pages: 1 })).pages).toBe(1);
+                expect((await bookRepository.upsert({ id }, { title: "new", pages: 0 }, { pages: 2 })).pages).toBe(2);
+                expect(await codeOf(bookRepository.patch(removedId, { pages: 1 }))).toBe(AdapterErrorCode.NOT_FOUND);
+                expect((await bookRepository.remove(id)).title).toBe("Alpha");
+                expect(await bookRepository.count({}, { see: "all" })).toBe(5);
+            });
+
+            it("should ignore the soft-deleted records in the to-many filters", async () => {
+                const { authorRepository } = createRepositories(active);
+                const find = async (where: VSRepoWhere<Author>, options?: MethodOptions<Author>) =>
+                    namesOf(await authorRepository.find(where, options));
+                const all = { relationsOptions: { books: { whereSee: "all" } } } as const;
+
+                expect(await find({ books: { _some: { title: "beta" } } })).toEqual([]);
+                expect(await find({ books: { _some: { title: "beta" } } }, all)).toEqual(["Ana"]);
+                expect(await find({ books: { _none: { title: "beta" } } })).toEqual(["Ana", "Cy"]);
+                expect(await find({ books: { _every: { title: "Alpha" } } })).toEqual(["Ana", "Cy"]);
+                expect(await find({ books: { _every: { title: "Alpha" } } }, all)).toEqual(["Cy"]);
+            });
+
+            it("should ignore the soft-deleted records in the to-one filters, also in writes", async () => {
+                const { bookRepository } = createRepositories(active);
+                const withoutActiveAuthor = ["Gamma", "Orphan", "Sale 100% off", "Sale 1000 off"];
+
+                expect(titlesOf(await bookRepository.find({ author: { _with: {} } }))).toEqual(["Alpha"]);
+                expect(titlesOf(await bookRepository.find({ author: { _without: {} } }))).toEqual(withoutActiveAuthor);
+                expect(titlesOf(await bookRepository.find({ author: { _without: { name: "Ana" } } }))).toEqual(
+                    withoutActiveAuthor,
+                );
+                expect(
+                    await bookRepository.count(
+                        { author: { _with: { name: "Bob" } } },
+                        { relationsOptions: { author: { whereSee: "all" } } },
+                    ),
+                ).toBe(1);
+                expect(await bookRepository.deleteMany({ author: { _without: {} } })).toBe(4);
+            });
+
+            it("should filter by a relation and load it with different visibilities", async () => {
+                const { authorRepository } = createRepositories();
+
+                const ana = await authorRepository.findOne(
+                    { books: { _some: { title: "beta" } } },
+                    { relations: { books: true }, relationsOptions: { books: { see: "active", whereSee: "all" } } },
+                );
+
+                expect(loadedTitles(ana)).toEqual(["Alpha"]);
             });
 
             it("should load a soft-deleted to-one relation as null and keep its parent", async () => {

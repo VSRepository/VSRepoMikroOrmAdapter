@@ -1,4 +1,4 @@
-import { EntityMetadata, raw } from "@mikro-orm/sql";
+import { EntityMetadata, raw, ReferenceKind } from "@mikro-orm/sql";
 import { AdapterErrorCode, VSRepoAdapterError, VSRepoWhere } from "vsrepo";
 import { escapeLikePattern } from "../utils/escape-like-pattern.util.js";
 import { isPlainObject } from "../validators/is-plain-object.validator.js";
@@ -186,11 +186,15 @@ function parseField(
                 break;
             }
 
-            // Filtro vazio: `_with` = o registro relacionado existe.
+            // Filtro vazio: `_with` = o registro relacionado existe. Com filtro, a existência também é exigida: sem
+            // ela, um filtro como `{ deletedAt: null }` bateria com os registros sem relação, já que o `left join`
+            // traz `null` em todas as colunas. Uma propriedade embutida não tem uma coluna própria para checar.
             case "_with": {
                 const condition = nested(operand);
+                const isEmpty = Object.keys(condition).length === 0;
 
-                extras.push({ [field]: Object.keys(condition).length > 0 ? condition : { $ne: null } });
+                if (!isEmpty) extras.push({ [field]: condition });
+                if (isEmpty || prop?.kind !== ReferenceKind.EMBEDDED) extras.push({ [field]: { $ne: null } });
                 break;
             }
 

@@ -115,7 +115,38 @@ describe("parseMikroOrmWhere", () => {
     });
 
     it("should convert _with into a filter on the relation", () => {
-        expect(parse({ author: { _with: { name: "a" } } })).toEqual({ $and: [{ author: { name: "a" } }] });
+        expect(parse({ author: { _with: { name: "a" } } })).toEqual({
+            $and: [{ author: { name: "a" } }, { author: { $ne: null } }],
+        });
+    });
+
+    it("should not require the existence of an embedded property on _with", () => {
+        const meta: any = { properties: { address: { kind: "embedded" } } };
+
+        expect(parseMikroOrmWhere({ address: { _with: { city: "a" } } } as any, meta)).toEqual({
+            $and: [{ address: { city: "a" } }],
+        });
+    });
+
+    it("should convert AND, OR and NOT inside the relation operators", () => {
+        expect(
+            parse({
+                books: {
+                    _some: { AND: [{ pages: 1 }, { title: "a" }] },
+                    _every: { OR: [{ pages: { gt: 1 } }, { title: "a" }] },
+                    _none: { NOT: { pages: 2 } },
+                },
+            }),
+        ).toEqual({
+            books: {
+                $some: { $and: [{ pages: 1 }, { title: "a" }] },
+                $every: { $or: [{ pages: { $gt: 1 } }, { title: "a" }] },
+                $none: { $not: { pages: 2 } },
+            },
+        });
+        expect(parse({ author: { _with: { OR: [{ name: "a" }, { name: "b" }] } } })).toEqual({
+            $and: [{ author: { $or: [{ name: "a" }, { name: "b" }] } }, { author: { $ne: null } }],
+        });
     });
 
     it("should keep the records without relation on _without", () => {
