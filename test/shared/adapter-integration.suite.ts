@@ -572,6 +572,26 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                 expect(result.map(loadedTitles)).toEqual([["Alpha"], ["Gamma"], []]);
             });
 
+            it("should return the records of softDeleteManyReturning and restoreManyReturning", async () => {
+                const { bookRepository } = createRepositories();
+                const where = { title: { in: ["Alpha", "beta"] } };
+
+                const removed = await bookRepository.softDeleteManyReturning(where, { see: "active" });
+                expect(titlesOf(removed)).toEqual(["Alpha"]);
+                expect(removed[0]!.deletedAt).toBeInstanceOf(Date);
+
+                expect(titlesOf(await bookRepository.softDeleteManyReturning(where))).toEqual(["Alpha", "beta"]);
+                expect(await bookRepository.count()).toBe(4);
+
+                const restored = await bookRepository.restoreManyReturning(
+                    {},
+                    { see: "removed", relations: { author: true } },
+                );
+                expect(titlesOf(restored)).toEqual(["Alpha", "beta"]);
+                expect(restored.every(b => b.deletedAt === null && b.author?.name === "Ana")).toBe(true);
+                expect(await bookRepository.count()).toBe(6);
+            });
+
             it("should not replace a filter on the soft-delete field", async () => {
                 const { bookRepository } = createRepositories();
                 const old = { deletedAt: { lte: new Date(Date.now() + 60_000) } };
