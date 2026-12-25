@@ -1,9 +1,10 @@
 import { EntitySchema, LockMode } from "@mikro-orm/sql";
-import type { Opt, SqlEntityManager } from "@mikro-orm/sql";
+import type { Collection, Opt, SqlEntityManager } from "@mikro-orm/sql";
 import { AdapterErrorCode, EnableSoftDelete, VSRepoAdapterError, VSRepository } from "vsrepo";
 import type { MethodOptions, SeeMode, VSRepoIsolationLevel, VSRepoRelationsConfig, VSRepoWhere } from "vsrepo";
 import "reflect-metadata";
 import { VSRepoMikroOrmAdapter } from "../../src/mikro-orm.adapter.js";
+import { mergeCollection } from "../../src/utils/merge-helpers.util.js";
 import type { MikroOrmProvider } from "../../src/types/mikro-orm-provider.type.js";
 
 /**
@@ -743,6 +744,58 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
 
                 expect((await books().findOneOrThrow({ title: "Gamma" })).pages).toBe(51);
                 expect(await authorNameOf("Gamma")).toBe("Bob");
+            });
+
+            it("should unlink the hidden records when a list is saved by another EntityManager", async () => {
+                const ana = (await createRepositories(active).authorRepository.findOne(
+                    { name: "Ana" },
+                    { relations: { books: true } },
+                ))!;
+                const [alpha] = ana.books as unknown as Book[];
+
+                await createRepositories(active).authorRepository.save({
+                    id: ana.id,
+                    books: [{ id: alpha!.id }],
+                } as any);
+
+                expect(await authorNameOf("Alpha")).toBe("Ana");
+                expect(await authorNameOf("beta")).toBeUndefined();
+            });
+
+            it("should keep the hidden records of a list merged with mergeCollection", async () => {
+                const ana = (await createRepositories(active).authorRepository.findOne(
+                    { name: "Ana" },
+                    { relations: { books: true } },
+                ))!;
+                const [alpha] = ana.books as unknown as Book[];
+
+                const { authorRepository } = createRepositories(active);
+                const merged = await authorRepository.combine(
+                    ana.id,
+                    { name: "Ana Maria", books: [{ id: alpha!.id, title: "Alpha 2" }] } as any,
+                    {
+                        relations: { books: true },
+                        mergeConfig: {
+                            fields: { books: { strategy: "custom", customFn: mergeCollection({ pk: "id" }) } },
+                        } as any,
+                    },
+                );
+                await authorRepository.save(merged!);
+
+                expect(await authorNameOf("Alpha 2")).toBe("Ana Maria");
+                expect(await authorNameOf("beta")).toBe("Ana Maria");
+            });
+
+            it("should only unlink the item removed from a list loaded with see 'all'", async () => {
+                const { authorRepository } = createRepositories(active);
+                const ana = (await authorRepository.findOne({ name: "Ana" }, loadBooks("all")))!;
+                const collection = ana.books as unknown as Collection<Book>;
+
+                collection.remove(collection.getItems().find(b => b.title === "Alpha")!);
+                await authorRepository.save(ana);
+
+                expect(await authorNameOf("Alpha")).toBeUndefined();
+                expect(await authorNameOf("beta")).toBe("Ana");
             });
 
             it("should not unlink the hidden records of a to-many relation when the loaded record is saved", async () => {

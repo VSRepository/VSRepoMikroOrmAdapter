@@ -202,6 +202,7 @@ O `see` do `relationsConfig` e do `relationsOptions` (veja [Soft-delete nas rela
 - Uma relation to-one com soft delete é carregada como `null` e o pai dela continua voltando. Salvar a entidade carregada com o mesmo `EntityManager` não desvincula os registros escondidos, nem em relations to-one nem em to-many.
 - **Com outro `EntityManager`, desvincula.** Salvar uma cópia que tem a relation como `null` (ex.: um registro enviado ao cliente em JSON e recebido de volta em outra requisição) desvincula o registro escondido, ou o remove com `orphanRemoval`. Deixe a relation fora dos dados, ou carregue-a com `see: "all"` antes de editar.
 - Atribuir uma lista a uma coleção a substitui (veja [Atribuindo coleções no update](#atribuindo-coleções-no-update)). Se a coleção não tinha sido carregada pelo mesmo `EntityManager`, os registros escondidos que não estão na lista também são desvinculados (ou removidos, com `orphanRemoval`).
+- Para alterar uma relation sem perder os registros escondidos, veja [Salvando registros com relations escondidas](https://github.com/VSRepository/VSRepository/blob/main/docs/base-methods.pt-BR.md#salvando-registros-com-relations-escondidas). No merge de uma `Collection`, use o [`mergeCollection`](#mesclando-campos-collection-e-reference); depois de carregá-la com `see: "all"`, remova itens com `collection.remove(item)`.
 
 Uma entidade é identificada pela classe dela, mesmo quando o adapter recebe o nome ou o schema. Propriedades embedded não têm repository, então o `see` não pode ser aplicado a elas.
 
