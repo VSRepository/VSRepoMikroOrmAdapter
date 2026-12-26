@@ -1,8 +1,6 @@
 import "dotenv/config";
 import { defineAdapterIntegrationSuite } from "../shared/adapter-integration.suite.js";
 
-// NOTE: this suite has not been run against a real Oracle Database yet, so the capabilities below are conservative
-// guesses based on the Mikro ORM platform. Adjust them when it runs (see the `integration-oracledb` CI job).
 defineAdapterIntegrationSuite({
     name: "Oracle",
     provider: "oracledb",
