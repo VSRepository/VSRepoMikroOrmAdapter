@@ -107,12 +107,12 @@ At construction, the adapter reads the entity metadata and resolves the database
 - the provider comes from `provider` when set; otherwise it's detected from the platform of the `EntityManager` (`postgresql`, `mysql`, `sqlite`, `mssql` or `oracledb`, including MariaDB, libSQL, SQL.js and PGlite). If the platform isn't recognized (e.g. a custom platform), construction throws `NOT_SUPPORTED` — set `provider` explicitly in that case;
 - an invalid `provider` throws `INVALID_ADAPTER_CONFIG`.
 
-| Option                  | What it does                                                                                                                                                                                                                                                                                                    |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `escapeLikeWildcards`   | Escapes `%`, `_` and `\` in the value of `contains`, `startsWith` and `endsWith`, so they are compared literally (`contains: "100%"` only finds texts with the `%` character). `like` is never escaped; for it, use the exported `escapeLikePattern` helper. See [limitations](#provider-specific-limitations). |
-| `manyReturningLockMode` | Lock mode of the query that selects the rows in `updateManyReturning`, `deleteManyReturning` and the numeric `*ManyReturning` methods. See [Locks](#locks-in-updatemanyreturning-and-deletemanyreturning). `LockMode.OPTIMISTIC` isn't accepted.                                                                |
-| `logLevel`              | Minimum log level of the adapter's `VSLogger`. See [Logging](#logging).                                                                                                                                                                                                                                         |
-| `contextName`           | Context the adapter belongs to, for applications with more than one database. It selects the [global config](#global-config) and is the default `contextName` of the repository (see [Contexts](https://github.com/VSRepository/VSRepository/blob/main/docs/base-methods.md#contexts)).                         |
+| Option                  | What it does                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `escapeLikeWildcards`   | Escapes `%`, `_` and the escape character itself, `\` (on SQL Server, `[` instead of `\`), in the value of `contains`, `startsWith` and `endsWith`, so they are compared literally (`contains: "100%"` only finds texts with the `%` character). `like` is never escaped; for it, use the exported `escapeLikePattern` helper (on SQL Server, `escapeLikePattern(value, "mssql")`). See [limitations](#provider-specific-limitations). |
+| `manyReturningLockMode` | Lock mode of the query that selects the rows in `updateManyReturning`, `deleteManyReturning` and the numeric `*ManyReturning` methods. See [Locks](#locks-in-updatemanyreturning-and-deletemanyreturning). `LockMode.OPTIMISTIC` isn't accepted.                                                                                                                                                                                       |
+| `logLevel`              | Minimum log level of the adapter's `VSLogger`. See [Logging](#logging).                                                                                                                                                                                                                                                                                                                                                                |
+| `contextName`           | Context the adapter belongs to, for applications with more than one database. It selects the [global config](#global-config) and is the default `contextName` of the repository (see [Contexts](https://github.com/VSRepository/VSRepository/blob/main/docs/base-methods.md#contexts)).                                                                                                                                                |
 
 ## Global config
 
@@ -144,7 +144,7 @@ await userRepository.find({
 });
 ```
 
-- `ignoreCase` is implemented with `lower(column) like lower(?)`, so it works in every database.
+- `ignoreCase` applies to every text operator, comparing `lower(column)` with `lower(?)`, so it works in every database.
 
 ### `select` and `relations`
 
@@ -202,6 +202,7 @@ The `see` of `relationsConfig` and `relationsOptions` (see [Soft-delete in loade
 - A soft-deleted to-one relation is loaded as `null` and its parent is still returned. Saving the loaded entity with the same `EntityManager` doesn't unlink the hidden records, neither in to-one nor in to-many relations.
 - **With another `EntityManager`, it does.** Saving a copy that has the relation as `null` (e.g. a record sent to the client as JSON and received back in another request) unlinks the hidden record, or deletes it with `orphanRemoval`. Leave the relation out of the data, or load it with `see: "all"` before editing.
 - Assigning a list to a collection replaces it (see [Assigning collections on update](#assigning-collections-on-update)). If the collection hadn't been loaded by the same `EntityManager`, the hidden records that aren't in the list are unlinked too (or deleted, with `orphanRemoval`).
+- To change a relation without losing the hidden records, see [Saving records with hidden relations](https://github.com/VSRepository/VSRepository/blob/main/docs/base-methods.md#saving-records-with-hidden-relations). When merging a `Collection`, use [`mergeCollection`](#merging-collection-and-reference-fields); after loading it with `see: "all"`, remove items with `collection.remove(item)`.
 
 An entity is identified by its class, even when the adapter receives its name or schema. Embedded properties have no repository, so `see` can't be applied to them.
 
@@ -316,7 +317,7 @@ The adapter is covered by integration tests on PostgreSQL, PGlite, MySQL, MariaD
 | ----------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ignoreConflicts: true` in `createMany`                           | PostgreSQL, SQLite family, MySQL, MariaDB | SQL Server, Oracle — there's no `ON CONFLICT`/`INSERT IGNORE` in them                                                                                                           |
 | `ignoreConflicts: true` in `createManyReturning`                  | PostgreSQL, SQLite family                 | MySQL, MariaDB and SQL Server throw `NOT_SUPPORTED` before touching the database (no `RETURNING`, so the inserted rows can't be told apart); Oracle has no equivalent statement |
-| `escapeLikeWildcards`                                             | PostgreSQL, MySQL, MariaDB                | SQLite family, SQL Server, Oracle — the escape uses `\`, and Mikro ORM has no `ESCAPE` clause                                                                                   |
+| `escapeLikeWildcards`                                             | PostgreSQL, MySQL, MariaDB, SQL Server    | SQLite family, Oracle — construction throws `NOT_SUPPORTED`: they need an `ESCAPE` clause, which Mikro ORM doesn't have                                                         |
 | `PESSIMISTIC_PARTIAL_WRITE` and `PESSIMISTIC_WRITE_OR_FAIL` locks | PostgreSQL, PGlite, MySQL, MariaDB        | SQL Server, Oracle. SQLite ignores every lock                                                                                                                                   |
 | `timeoutMs` in transactions                                       | every database but Oracle                 | Oracle — its driver doesn't honor the `AbortSignal` that Mikro ORM uses                                                                                                         |
 
@@ -468,7 +469,7 @@ The adapter uses `VSLogger` (from `vsrepo`) internally. Set `logLevel` to contro
 
 ## Requirements
 
-- `vsrepo` ^3.0.0-dev.13
+- `vsrepo` ^3.0.0-dev.14
 - `@mikro-orm/sql` ^7.2.16 (and a driver, such as `@mikro-orm/postgresql`)
 - Node.js `>=22`
 - A PostgreSQL, MySQL, MariaDB, SQLite, SQL Server or Oracle database

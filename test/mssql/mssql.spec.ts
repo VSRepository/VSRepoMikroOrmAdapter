@@ -1,8 +1,6 @@
 import "dotenv/config";
 import { defineAdapterIntegrationSuite } from "../shared/adapter-integration.suite.js";
 
-// NOTE: this suite has not been run against a real SQL Server yet, so the capabilities below are conservative
-// guesses based on the Mikro ORM platform. Adjust them when it runs (see the `integration-mssql` CI job).
 defineAdapterIntegrationSuite({
     name: "SQL Server",
     provider: "mssql",
@@ -28,7 +26,7 @@ defineAdapterIntegrationSuite({
         insertIgnore: false,
         // Default collation (`SQL_Latin1_General_CP1_CI_AS`) is case-insensitive.
         caseInsensitiveLike: true,
-        likeEscape: false,
+        likeEscape: true,
         // READ COMMITTED without row versioning: a read outside the transaction blocks on its locks.
         isolatedReadsDuringTransaction: false,
         // `Snapshot` needs `ALLOW_SNAPSHOT_ISOLATION` on the database.
