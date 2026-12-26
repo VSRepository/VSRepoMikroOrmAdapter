@@ -6,11 +6,12 @@ All notable changes to this project will be documented in this file.
 
 ---
 
-## [Unreleased]
+## [0.2.0] - 2026-12-26
 
 ### Changed
 
 - **Breaking:** creating an adapter with `escapeLikeWildcards: true` on SQLite or Oracle now throws `NOT_SUPPORTED`. The option never worked on them: a filter with `%`, `_` or `\` silently gave the wrong result. If it comes from `setGlobalConfig`, set `escapeLikeWildcards: false` in the config of those adapters
+- `vsrepo` peer dependency updated to `^3.0.0-dev.14`
 
 ### Fixed
 
@@ -23,11 +24,12 @@ All notable changes to this project will be documented in this file.
 - `updateMany`, `deleteMany` and the atomic `*Many` methods no longer throw on MySQL (error 1093, `You can't specify target table`) with `_some`, `_every` or `_none`
 - A `NOT` directly inside another one, within a relation filter, no longer generates an invalid SQL
 
-## [Unreleased] (Português)
+## [0.2.0] - 2026-12-26 (Português)
 
 ### Alterado
 
 - **Breaking:** criar um adapter com `escapeLikeWildcards: true` no SQLite ou Oracle agora lança `NOT_SUPPORTED`. A opção nunca funcionou neles: um filtro com `%`, `_` ou `\` dava o resultado errado sem avisar. Se ela vem do `setGlobalConfig`, defina `escapeLikeWildcards: false` na config desses adapters
+- A peer dependency `vsrepo` foi atualizada para a `^3.0.0-dev.14`
 
 ### Corrigido
 
