@@ -1,5 +1,6 @@
 import { EntityMetadata, raw, ReferenceKind } from "@mikro-orm/sql";
 import { AdapterErrorCode, VSRepoAdapterError, VSRepoWhere } from "vsrepo";
+import { MikroOrmProvider } from "../types/mikro-orm-provider.type.js";
 import { escapeLikePattern } from "../utils/escape-like-pattern.util.js";
 import { isPlainObject } from "../validators/is-plain-object.validator.js";
 
@@ -7,12 +8,24 @@ export interface WhereParserOptions {
     /** Escapa `%`, `_` e `\` do valor de `contains`/`startsWith`/`endsWith`. */
     escapeLikeWildcards?: boolean;
 
+    /** Define como os curingas são escapados: com colchetes no SQL Server, com `\` nos outros. */
+    provider?: MikroOrmProvider;
+
     /**
      * Cita o alias da tabela no SQL de `ignoreCase` (`lower(<alias>."coluna")`), com as regras do banco. É preciso no
      * Oracle: o MikroORM cria o alias entre aspas (`"b0"`), e um `b0` sem aspas viraria `B0` e não seria encontrado.
      * Sem ele, o alias vai como está.
      */
     quoteIdentifier?: (identifier: string) => string;
+
+    /**
+     * Com `false`, o SQL de `ignoreCase` cita as colunas da própria entidade sem o alias, que um `UPDATE`/`DELETE` não
+     * tem. As das relações continuam com o alias da subquery ou do join delas.
+     */
+    rootAlias?: boolean;
+
+    /** Chamado quando o SQL de `ignoreCase` cita uma coluna da própria entidade. */
+    onRootIgnoreCase?: () => void;
 }
 
 /** Marcador sem nenhum caractere que algum banco precise escapar, citado no lugar do alias. */
@@ -40,7 +53,22 @@ interface ParsedField {
     extras: Condition[];
 }
 
-const identity = (value: string): string => value;
+/**
+ * Diz se algum filtro, em qualquer nível, usa `ignoreCase`, ou `_some`, `_every` ou `_none`, que viram uma subquery na
+ * tabela.
+ */
+export function usesIgnoreCaseOrToMany(where: unknown): boolean {
+    if (Array.isArray(where)) return where.some(usesIgnoreCaseOrToMany);
+    if (!isPlainObject(where)) return false;
+
+    return (
+        where.ignoreCase === true ||
+        where._some !== undefined ||
+        where._every !== undefined ||
+        where._none !== undefined ||
+        Object.values(where).some(usesIgnoreCaseOrToMany)
+    );
+}
 
 function toArray<V>(value: V | V[]): V[] {
     return Array.isArray(value) ? value : [value];
@@ -68,7 +96,8 @@ function parseField(
     const prop = meta?.properties[field];
     const targetMeta = prop?.targetMeta;
     const ignoreCase = value.ignoreCase === true;
-    const escape = options.escapeLikeWildcards ? escapeLikePattern : identity;
+    const escape = (text: string): string =>
+        options.escapeLikeWildcards ? escapeLikePattern(text, options.provider) : text;
 
     const ops: Condition = {};
     const extras: Condition[] = [];
@@ -82,13 +111,15 @@ function parseField(
         }
     };
 
-    const addLike = (pattern: string): void => {
-        if (!ignoreCase) {
-            setOp("$like", pattern);
+    /** Com `ignoreCase`, compara os textos com `lower()`, que existe em qualquer banco, ao contrário do `ilike`. */
+    const addComparison = (op: string, operand: unknown): void => {
+        const operands: unknown[] = Array.isArray(operand) ? operand : [operand];
+
+        if (!ignoreCase || !operands.some(item => typeof item === "string")) {
+            setOp(op, operand);
             return;
         }
 
-        // `ilike` só existe no PostgreSQL, então a comparação sem case é feita com `lower()` em qualquer banco.
         const column = prop?.fieldNames?.[0];
 
         if (!column) {
@@ -99,15 +130,27 @@ function parseField(
             );
         }
 
-        extras.push({
-            [raw((alias: string) => `lower(${quoteAlias(alias, options.quoteIdentifier)}.??)`, [column])]: {
-                $like: raw("lower(?)", [pattern]),
-            },
-        });
+        const lowered = operands.map(item => raw("lower(?)", [item]));
+
+        options.onRootIgnoreCase?.();
+
+        const loweredColumn =
+            options.rootAlias === false
+                ? raw("lower(??)", [column])
+                : raw((alias: string) => `lower(${quoteAlias(alias, options.quoteIdentifier)}.??)`, [column]);
+
+        extras.push({ [loweredColumn]: { [op]: Array.isArray(operand) ? lowered : lowered[0] } });
     };
 
     const nested = (operand: unknown): Condition =>
-        parseMikroOrmWhere(operand as VSRepoWhere<unknown>, targetMeta, options);
+        parseMikroOrmWhere(
+            operand as VSRepoWhere<unknown>,
+            targetMeta,
+            // Uma propriedade embutida fica na mesma tabela
+            prop?.kind === ReferenceKind.EMBEDDED
+                ? options
+                : { ...options, rootAlias: true, onRootIgnoreCase: undefined },
+        );
 
     for (const [key, operand] of Object.entries(value)) {
         if (operand === undefined) continue;
@@ -117,17 +160,17 @@ function parseField(
                 break;
 
             case "equals":
-                setOp("$eq", operand);
+                addComparison("$eq", operand);
                 break;
 
             case "not": {
                 if (!isPlainObject(operand)) {
-                    setOp("$ne", operand);
+                    addComparison("$ne", operand);
                     break;
                 }
 
                 // O Mikro ORM não tem `$not` no nível do campo, então a negação vai para o nível do `where`.
-                const inner = toCondition(field, parseField(field, operand, meta, options));
+                const inner = toCondition(field, parseField(field, { ignoreCase, ...operand }, meta, options));
 
                 if (Object.keys(inner).length > 0) extras.push({ $not: inner });
                 break;
@@ -142,34 +185,34 @@ function parseField(
             }
 
             case "in":
-                setOp("$in", operand);
+                addComparison("$in", operand);
                 break;
 
             case "notIn":
-                setOp("$nin", operand);
+                addComparison("$nin", operand);
                 break;
 
             case "gt":
             case "gte":
             case "lt":
             case "lte":
-                setOp(`$${key}`, operand);
+                addComparison(`$${key}`, operand);
                 break;
 
             case "contains":
-                addLike(`%${escape(operand as string)}%`);
+                addComparison("$like", `%${escape(operand as string)}%`);
                 break;
 
             case "startsWith":
-                addLike(`${escape(operand as string)}%`);
+                addComparison("$like", `${escape(operand as string)}%`);
                 break;
 
             case "endsWith":
-                addLike(`%${escape(operand as string)}`);
+                addComparison("$like", `%${escape(operand as string)}`);
                 break;
 
             case "like":
-                addLike(operand as string);
+                addComparison("$like", operand);
                 break;
 
             // Filtro vazio: `_some` = existe ao menos um relacionado, `_none` = não existe nenhum. Já o `_every`
@@ -183,6 +226,8 @@ function parseField(
                 const condition = nested(operand);
 
                 if (Object.keys(condition).length > 0) setOp("$every", condition);
+                // Sempre verdadeiro, mas não é um filtro ausente: um `OR` ou `NOT` não pode descartá-lo como vazio.
+                else extras.push({ [raw("1 = 1")]: [] });
                 break;
             }
 
@@ -223,7 +268,7 @@ function parseField(
  * Converte um `VSRepoWhere` em um `where` do Mikro ORM.
  *
  * - Operadores de campo (`equals`, `not`, `in`, `gt`, `between`, `contains`, `like`, ...) viram os operadores
- *   `$`-prefixados correspondentes. Com `ignoreCase`, os filtros de texto usam `lower(coluna) like lower(?)`
+ *   `$`-prefixados correspondentes. Com `ignoreCase`, os textos são comparados com `lower(coluna)` e `lower(?)`
  *   (no SQLite, `lower()` só converte caracteres ASCII).
  * - `AND`/`OR`/`NOT` viram `$and`/`$or`/`$not` (`NOT` com array: nenhuma condição pode bater).
  * - `_some`/`_every`/`_none` (to-many) viram `$some`/`$every`/`$none`; `_with`/`_without` (to-one) filtram pela
@@ -247,21 +292,38 @@ export function parseMikroOrmWhere<T>(
     const parseNested = (nestedWhere: unknown): Condition =>
         parseMikroOrmWhere(nestedWhere as VSRepoWhere<T>, meta, options);
 
+    const parseNonEmpty = (nestedWhere: unknown): Condition[] =>
+        toArray(nestedWhere)
+            .map(parseNested)
+            .filter(condition => Object.keys(condition).length > 0);
+
     for (const [key, value] of Object.entries(where)) {
         if (value === undefined) continue;
 
         switch (key) {
-            case "AND":
-                result.$and = toArray(value).map(parseNested);
-                break;
+            // Sem condições, não cria o `$and`: assim um `AND` vazio também conta como vazio dentro de um `OR` ou `NOT`.
+            case "AND": {
+                const conditions = parseNonEmpty(value);
 
+                if (conditions.length > 0) result.$and = conditions;
+                break;
+            }
+
+            // Só com itens vazios, vira `$or: []`, que não bate com nada. Com `$or: [{}]`, traria todos os registros.
             case "OR":
-                result.$or = toArray(value).map(parseNested);
+                result.$or = parseNonEmpty(value);
                 break;
 
-            case "NOT":
-                result.$not = Array.isArray(value) ? { $or: value.map(parseNested) } : parseNested(value);
+            // Uma negação vazia não restringe nada, mas o Mikro ORM converte `$not: {}` em uma condição que nunca bate.
+            case "NOT": {
+                const negated = parseNonEmpty(value);
+
+                if (negated.length === 0) break;
+
+                // Um `$not` direto dentro de outro gera um SQL inválido dentro de uma relação, então ele vai no `$or`.
+                result.$not = negated.length > 1 || "$not" in negated[0]! ? { $or: negated } : negated[0];
                 break;
+            }
 
             default: {
                 const parsed = parseField(key, value, meta, options);

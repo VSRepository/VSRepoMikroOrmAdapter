@@ -8,4 +8,8 @@ describe("escapeLikePattern", () => {
     it("should keep values without wildcards untouched", () => {
         expect(escapeLikePattern("hello world")).toBe("hello world");
     });
+
+    it("should use brackets on SQL Server, also for [, and keep the \\", () => {
+        expect(escapeLikePattern("100%_[a]\\b", "mssql")).toBe("100[%][_][[]a]\\b");
+    });
 });

@@ -20,7 +20,7 @@ import { MikroOrmProvider } from "./types/mikro-orm-provider.type.js";
 import { resolveProvider } from "./resolvers/resolve-provider.resolver.js";
 import { runMikroOrmTransaction } from "./utils/run-transaction.util.js";
 import { mapMikroOrmError } from "./resolvers/map-mikro-orm-error.resolver.js";
-import { parseMikroOrmWhere, WhereParserOptions } from "./parsers/where.parser.js";
+import { parseMikroOrmWhere, usesIgnoreCaseOrToMany, WhereParserOptions } from "./parsers/where.parser.js";
 import { parseMikroOrmOrderBy } from "./parsers/order-by.parser.js";
 import { resolveRelationsToPopulate } from "./utils/relations-to-populate.util.js";
 import { describeEntityFields } from "./utils/entity-fields.util.js";
@@ -33,7 +33,16 @@ import {
     ResolvedAdapterOptions,
     resolveAdapterOptions,
 } from "./resolvers/adapter-options.resolver.js";
-import { EntityMetadata, EntityName, EntityProperty, helper, LockMode, raw, SqlEntityManager } from "@mikro-orm/sql";
+import {
+    EntityMetadata,
+    EntityName,
+    EntityProperty,
+    helper,
+    LockMode,
+    QueryFlag,
+    raw,
+    SqlEntityManager,
+} from "@mikro-orm/sql";
 import {
     MikroOrmMethodOptions,
     MikroOrmQueryOptions,
@@ -80,6 +89,8 @@ export class VSRepoMikroOrmAdapter<
             config.manyReturningLockMode ?? globalConfig.manyReturningLockMode ?? LockMode.PESSIMISTIC_WRITE;
 
         this.provider = resolveProvider(em.getPlatform(), config.provider ?? globalConfig.provider);
+        this.assertLikeEscapeSupported();
+
         this.logger = new VSLogger(
             config.logLevel ?? globalConfig.logLevel ?? VSLogLevel.WARN,
             `<${this.entityMetadata.className}>` + this.constructor.name + "Logger",
@@ -235,12 +246,64 @@ export class VSRepoMikroOrmAdapter<
     private get whereParserOptions(): WhereParserOptions {
         return {
             escapeLikeWildcards: this.escapeLikeWildcards,
+            provider: this.provider,
             quoteIdentifier: identifier => this.em.getPlatform().quoteIdentifier(identifier),
         };
     }
 
     private parseWhere(where: VSRepoWhere<Entity> | undefined): any {
         return parseMikroOrmWhere(where, this.entityMetadata, this.whereParserOptions);
+    }
+
+    /**
+     * `where` do `nativeUpdate`/`nativeDelete`. O MySQL e o MariaDB não aceitam uma subquery direta na tabela que está
+     * sendo alterada (erro 1093), então neles um filtro com `ignoreCase` ou em uma relação to-many vai em uma subquery
+     * envolvida em outra.
+     */
+    private parseBulkWhere(where: VSRepoWhere<Entity>, em: Em, scope: Record<string, unknown>): any {
+        if (this.provider !== "mysql") return this.parseBulkWithoutSubquery(where, em);
+        if (!usesIgnoreCaseOrToMany(where)) return this.parseWhere(where);
+
+        const qb = em
+            .createQueryBuilder(this.entity)
+            .select(this.pkName as any)
+            .where(this.parseWhere(where));
+
+        if (typeof scope.schema === "string") qb.withSchema(scope.schema);
+
+        const { sql: rawSql, params } = qb.toRaw();
+        const alias = em.getPlatform().quoteIdentifier("vsrepo_matched");
+        // Com uma condição constante (ex: `1 = 0`, de um `in: []`), o MySQL dá o erro 1093 mesmo com a subquery dupla.
+        // `rand()` dá o mesmo resultado sem ser constante.
+        const sql = rawSql.replace(/\b1 = ([01])\b/g, (_, value) => (value === "1" ? "rand() >= 0" : "rand() < 0"));
+
+        return {
+            [this.pkName]: {
+                $in: raw(`(select ${this.getQuotedColumnName(this.pkName as any)} from (${sql}) ${alias})`, [
+                    ...params,
+                ]),
+            },
+        };
+    }
+
+    /**
+     * O `ignoreCase` cita o alias da tabela, que um `UPDATE`/`DELETE` só tem quando o filtro precisa de um join: nesse
+     * caso, o Mikro ORM põe a consulta em uma subquery. Sem o join, a coluna vai sem o alias.
+     */
+    private parseBulkWithoutSubquery(where: VSRepoWhere<Entity>, em: Em): any {
+        const options = this.whereParserOptions;
+        let ignoreCase = false;
+
+        const mikroWhere = parseMikroOrmWhere(where, this.entityMetadata, {
+            ...options,
+            onRootIgnoreCase: () => (ignoreCase = true),
+        });
+
+        if (!ignoreCase) return mikroWhere;
+
+        const hasAlias = em.createQueryBuilder(this.entity).delete(mikroWhere).hasFlag(QueryFlag.DELETE_SUB_QUERY);
+
+        return parseMikroOrmWhere(where, this.entityMetadata, { ...options, rootAlias: hasAlias });
     }
 
     /**
@@ -557,6 +620,18 @@ export class VSRepoMikroOrmAdapter<
         return await manager.transactional(fn);
     }
 
+    /** O SQLite e o Oracle só escapam um curinga do `LIKE` com a cláusula `ESCAPE`, que o Mikro ORM não tem. */
+    private assertLikeEscapeSupported(): void {
+        if (!this.escapeLikeWildcards || (this.provider !== "sqlite" && this.provider !== "oracledb")) return;
+
+        throw new VSRepoAdapterError(
+            `The 'escapeLikeWildcards' option is not supported by the '${this.provider}' provider, since it needs an ESCAPE ` +
+                `clause there, which Mikro ORM doesn't have. Remove it, or set it to false in the config of this adapter if it comes from 'setGlobalConfig'.`,
+            AdapterErrorCode.NOT_SUPPORTED,
+            null,
+        );
+    }
+
     /**
      * `createManyReturning` com `ignoreConflicts` depende de `INSERT ... ON CONFLICT DO NOTHING ... RETURNING`,
      * para devolver apenas as linhas realmente inseridas. Rejeita com `NOT_SUPPORTED` nos bancos sem `RETURNING`
@@ -800,7 +875,7 @@ export class VSRepoMikroOrmAdapter<
         return await this.withErrorMapping("deleteMany", async () => {
             const em: Em = options?.db ?? this.em;
 
-            const mikroWhere = this.parseWhere(where);
+            const mikroWhere = this.parseBulkWhere(where, em, pickScopeOptions(options?.adapterOptions));
 
             this.debug(() => ["Resolved args for deleteMany:", { where: mikroWhere }]);
 
@@ -907,7 +982,7 @@ export class VSRepoMikroOrmAdapter<
         return await this.withErrorMapping("updateMany", async () => {
             const em: Em = options?.db ?? this.em;
 
-            const mikroWhere = this.parseWhere(where);
+            const mikroWhere = this.parseBulkWhere(where, em, pickScopeOptions(options?.adapterOptions));
 
             this.debug(() => ["Resolved args for updateMany:", { where: mikroWhere }]);
 
@@ -1171,7 +1246,7 @@ export class VSRepoMikroOrmAdapter<
 
         return await this.withErrorMapping(methodName, async () => {
             const em: Em = options?.db ?? this.em;
-            const mikroWhere = this.parseWhere(where);
+            const mikroWhere = this.parseBulkWhere(where, em, pickScopeOptions(options?.adapterOptions));
 
             this.debug(() => [`Resolved args for ${methodName}:`, { where: mikroWhere, field, operation, value }]);
 

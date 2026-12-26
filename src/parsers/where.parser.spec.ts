@@ -128,6 +128,29 @@ describe("parseMikroOrmWhere", () => {
         });
     });
 
+    it("should ignore the empty items of an OR", () => {
+        expect(parse({ OR: [{}, { pages: 1 }, { title: undefined }] })).toEqual({ $or: [{ pages: 1 }] });
+        expect(parse({ OR: [{ title: undefined }] })).toEqual({ $or: [] });
+    });
+
+    it("should ignore an empty AND, also inside an OR or a NOT", () => {
+        expect(parse({ AND: [] })).toEqual({});
+        expect(parse({ AND: [{}, { pages: 1 }] })).toEqual({ $and: [{ pages: 1 }] });
+        expect(parse({ OR: [{ AND: [{}] }] })).toEqual({ $or: [] });
+        expect(parse({ NOT: { AND: [{ title: undefined }] } })).toEqual({});
+    });
+
+    it("should ignore an empty NOT", () => {
+        expect(parse({ NOT: {} })).toEqual({});
+        expect(parse({ NOT: [] })).toEqual({});
+        expect(parse({ NOT: { pages: undefined } })).toEqual({});
+        expect(parse({ NOT: [{}, { pages: 1 }] })).toEqual({ $not: { pages: 1 } });
+    });
+
+    it("should wrap a NOT directly inside another one", () => {
+        expect(parse({ NOT: { NOT: { pages: 1 } } })).toEqual({ $not: { $or: [{ $not: { pages: 1 } }] } });
+    });
+
     it("should convert AND, OR and NOT inside the relation operators", () => {
         expect(
             parse({
@@ -162,8 +185,11 @@ describe("parseMikroOrmWhere", () => {
         expect(parse({ books: { _none: {} } })).toEqual({ books: { $none: {} } });
     });
 
-    it("should not restrict anything with an empty _every", () => {
-        expect(parse({ books: { _every: {} } })).toEqual({});
+    it("should convert an empty _every into a condition that is always true, and not into an empty one", () => {
+        const { $and }: any = parse({ books: { _every: {} } });
+
+        expect(Object.getOwnPropertySymbols($and[0]).length + Object.keys($and[0]).length).toBe(1);
+        expect(parse({ OR: [{ books: { _every: {} } }] }).$or).toHaveLength(1);
     });
 
     it("should convert ignoreCase into a lower() comparison", () => {
@@ -173,6 +199,32 @@ describe("parseMikroOrmWhere", () => {
         expect(result.title).toBeUndefined();
         expect(result.$and).toHaveLength(1);
         expect(Object.getOwnPropertySymbols(result.$and[0])).toHaveLength(1);
+    });
+
+    it("should apply ignoreCase to every text operator, and only to text values", () => {
+        const meta: any = { properties: { title: { fieldNames: ["title_col"] } } };
+        const operators = (filter: any): string[] => {
+            const { title, $and }: any = parseMikroOrmWhere({ title: { ...filter, ignoreCase: true } } as any, meta);
+
+            expect(title).toBeUndefined();
+
+            return $and.flatMap((c: any) => Object.keys(c[Object.getOwnPropertySymbols(c)[0]!]));
+        };
+
+        expect(operators({ equals: "a", not: "b" })).toEqual(["$eq", "$ne"]);
+        expect(operators({ in: ["a", "b"], notIn: ["c"] })).toEqual(["$in", "$nin"]);
+        expect(operators({ gt: "a", gte: "a", lt: "b", lte: "b" })).toEqual(["$gt", "$gte", "$lt", "$lte"]);
+        expect(parseMikroOrmWhere({ title: { equals: null, in: [], ignoreCase: true } } as any, meta)).toEqual({
+            title: { $eq: null, $in: [] },
+        });
+    });
+
+    it("should pass ignoreCase on to the filter of a not", () => {
+        const meta: any = { properties: { title: { fieldNames: ["title_col"] } } };
+        const result: any = parseMikroOrmWhere({ title: { not: { equals: "A" }, ignoreCase: true } } as any, meta);
+
+        expect(result.$and[0].$not.title).toBeUndefined();
+        expect(result.$and[0].$not.$and).toHaveLength(1);
     });
 
     it("should resolve the column of ignoreCase filters inside relations", () => {

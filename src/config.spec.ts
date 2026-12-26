@@ -1,6 +1,7 @@
 import { EntityManager, EntitySchema, LockMode, MikroORM, RawQueryFragment } from "@mikro-orm/sqlite";
 import { AdapterErrorCode, VSLogLevel, VSRepoAdapterError } from "vsrepo";
 import { VSRepoMikroOrmAdapter } from "./mikro-orm.adapter.js";
+import { MikroOrmProvider } from "./types/mikro-orm-provider.type.js";
 import { parseMikroOrmWhere } from "./parsers/where.parser.js";
 
 describe("adapterOptions", () => {
@@ -498,6 +499,9 @@ describe("configuração global", () => {
     const repo = (config: Partial<ConstructorParameters<typeof VSRepoMikroOrmAdapter<Book>>[1]> = {}) =>
         new VSRepoMikroOrmAdapter<Book>(orm.em.fork(), { entity: Book, ...config });
 
+    /** `escapeLikeWildcards` isn't supported on SQLite, and the filter is only inspected, so the provider is replaced. */
+    const postgresRepo: typeof repo = config => repo({ provider: "postgresql", ...config });
+
     /** An `EntityManager` whose platform can't be detected, to make the provider be required by config. */
     const emWithUndetectablePlatform = () => {
         const em = orm.em.fork();
@@ -569,7 +573,7 @@ describe("configuração global", () => {
             it("should be used when the adapter config doesn't set it", async () => {
                 VSRepoMikroOrmAdapter.setGlobalConfig({ escapeLikeWildcards: true });
 
-                expect(await likeSentBy(repo())).toBe("%100\\%%");
+                expect(await likeSentBy(postgresRepo())).toBe("%100\\%%");
             });
 
             it("should be overridden by the adapter config, even by `false`", async () => {
@@ -581,7 +585,20 @@ describe("configuração global", () => {
             it("should be overridden the other way around too", async () => {
                 VSRepoMikroOrmAdapter.setGlobalConfig({ escapeLikeWildcards: false });
 
-                expect(await likeSentBy(repo({ escapeLikeWildcards: true }))).toBe("%100\\%%");
+                expect(await likeSentBy(postgresRepo({ escapeLikeWildcards: true }))).toBe("%100\\%%");
+            });
+
+            it("should escape with brackets on SQL Server", async () => {
+                expect(await likeSentBy(repo({ provider: "mssql", escapeLikeWildcards: true }))).toBe("%100[%]%");
+            });
+
+            it.each(["sqlite", "oracledb"] as const)("should throw NOT_SUPPORTED on %s", provider => {
+                VSRepoMikroOrmAdapter.setGlobalConfig({ escapeLikeWildcards: true });
+
+                expect(() => repo({ provider })).toThrow(
+                    expect.objectContaining({ code: AdapterErrorCode.NOT_SUPPORTED }),
+                );
+                expect(() => repo({ provider, escapeLikeWildcards: false })).not.toThrow();
             });
         });
 
@@ -718,14 +735,14 @@ describe("configuração global", () => {
 
                 expect(await likeSentBy(before)).toBe("%100%%");
                 expect(await lockModeUsedBy(before)).toBe(LockMode.PESSIMISTIC_WRITE);
-                expect(await likeSentBy(repo())).toBe("%100\\%%");
+                expect(await likeSentBy(postgresRepo())).toBe("%100\\%%");
             });
 
             it("should apply the same config to every adapter created afterwards", async () => {
                 VSRepoMikroOrmAdapter.setGlobalConfig({ escapeLikeWildcards: true });
 
-                expect(await likeSentBy(repo())).toBe("%100\\%%");
-                expect(await likeSentBy(repo())).toBe("%100\\%%");
+                expect(await likeSentBy(postgresRepo())).toBe("%100\\%%");
+                expect(await likeSentBy(postgresRepo())).toBe("%100\\%%");
             });
         });
     });
@@ -772,6 +789,35 @@ describe("compatibilidade com Oracle", () => {
     const repo = (provider?: "oracledb") => new VSRepoMikroOrmAdapter<Book>(orm.em.fork(), { entity: Book, provider });
     const normalize = (adapter: VSRepoMikroOrmAdapter<Book>, rows: any[]): any[] =>
         (adapter as any).normalizeInsertRows(rows);
+
+    describe("bulk where", () => {
+        /** Whether the filter goes in the double subquery that MySQL and MariaDB need. */
+        async function isWrapped(provider: MikroOrmProvider, where: any): Promise<boolean> {
+            vi.restoreAllMocks();
+            const spy = vi.spyOn(EntityManager.prototype, "nativeDelete").mockResolvedValue(0);
+
+            await new VSRepoMikroOrmAdapter<any>(orm.em.fork(), { entity: Author, provider }).deleteMany(where);
+
+            return String((spy.mock.calls[0]![1] as any).id?.$in?.sql).includes("vsrepo_matched");
+        }
+
+        const ignoreCase = { name: { equals: "a", ignoreCase: true } };
+        const toMany = { books: { _some: { title: "a" } } };
+
+        it("should be wrapped only on MySQL, with ignoreCase or a to-many filter", async () => {
+            expect(await isWrapped("mysql", ignoreCase)).toBe(true);
+            expect(await isWrapped("mysql", { OR: [toMany] })).toBe(true);
+            expect(await isWrapped("mysql", { name: "a" })).toBe(false);
+        });
+
+        it.each(["postgresql", "sqlite", "mssql", "oracledb"] as const)(
+            "should not be wrapped on %s",
+            async provider => {
+                expect(await isWrapped(provider, ignoreCase)).toBe(false);
+                expect(await isWrapped(provider, toMany)).toBe(false);
+            },
+        );
+    });
 
     beforeAll(async () => {
         orm = await MikroORM.init({

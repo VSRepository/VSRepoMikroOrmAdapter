@@ -22,8 +22,7 @@ export interface ProviderCapabilities {
     /** Whether a plain `LIKE` already ignores the case (SQLite, MySQL, MariaDB and SQL Server with the default collations). */
     caseInsensitiveLike: boolean;
     /**
-     * Whether `escapeLikeWildcards` works. The escape uses `\`, the default `LIKE` escape only in PostgreSQL, MySQL and
-     * MariaDB, and Mikro ORM has no `ESCAPE` clause.
+     * Whether `escapeLikeWildcards` works. SQLite and Oracle need an `ESCAPE` clause, which Mikro ORM doesn't have.
      */
     likeEscape: boolean;
     /**
@@ -310,10 +309,25 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                 expect(await find({ title: { contains: "100%" } })).toEqual(["Sale 100% off", "Sale 1000 off"]);
             });
 
-            it.skipIf(!capabilities.likeEscape)("should escape the wildcards with escapeLikeWildcards", async () => {
-                const result = await books({ escapeLikeWildcards: true }).findMany({ title: { contains: "100%" } });
+            it("should escape the wildcards with escapeLikeWildcards, or refuse it", async () => {
+                if (!capabilities.likeEscape) {
+                    expect(() => books({ escapeLikeWildcards: true })).toThrow(
+                        expect.objectContaining({ code: AdapterErrorCode.NOT_SUPPORTED }),
+                    );
+                    return;
+                }
 
-                expect(titlesOf(result)).toEqual(["Sale 100% off"]);
+                const findEscaped = async (title: object) =>
+                    titlesOf(await books({ escapeLikeWildcards: true }).findMany({ title }));
+
+                expect(await findEscaped({ contains: "100%" })).toEqual(["Sale 100% off"]);
+                expect(await findEscaped({ contains: "SALE 100%", ignoreCase: true })).toEqual(["Sale 100% off"]);
+                expect(await findEscaped({ startsWith: "Sal_" })).toEqual([]);
+                expect(await findEscaped({ contains: "[a-z]" })).toEqual([]);
+
+                await books().create({ title: "c\\d [x]", pages: 1 } as any);
+
+                expect(await findEscaped({ contains: "\\d [x]" })).toEqual(["c\\d [x]"]);
             });
 
             it(`should ${capabilities.caseInsensitiveLike ? "" : "not "}ignore the case of a plain contains`, async () => {
@@ -327,6 +341,16 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                 expect(await find({ title: { startsWith: "BE", ignoreCase: true } })).toEqual(["beta"]);
                 expect(await find({ title: { endsWith: "MA", ignoreCase: true } })).toEqual(["Gamma"]);
                 expect(await find({ title: { like: "G%A", ignoreCase: true } })).toEqual(["Gamma"]);
+
+                const ignoringCase = (filter: any) => find({ title: { ...filter, ignoreCase: true } });
+
+                expect(await ignoringCase({ equals: "ALPHA" })).toEqual(["Alpha"]);
+                expect(await ignoringCase({ equals: "ALPH%" })).toEqual([]);
+                expect(await ignoringCase({ in: ["ALPHA", "BETA"] })).toEqual(["Alpha", "beta"]);
+                expect(await ignoringCase({ not: "ALPHA", in: ["alpha", "BETA"] })).toEqual(["beta"]);
+                expect(await ignoringCase({ notIn: ["ALPHA"], in: ["alpha", "BETA"] })).toEqual(["beta"]);
+                expect(await ignoringCase({ not: { equals: "ALPHA" }, in: ["alpha", "BETA"] })).toEqual(["beta"]);
+                expect(await ignoringCase({ lt: "BETA" })).toEqual(["Alpha"]);
             });
 
             it("should combine several operators on the same field", async () => {
@@ -343,6 +367,20 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                 ]);
                 expect(await find({ NOT: { pages: { gte: 20 } } })).toEqual(["Orphan"]);
                 expect(await find({ NOT: [] })).toHaveLength(6);
+                expect(await find({ NOT: {} })).toHaveLength(6);
+                expect(await find({ OR: [] })).toEqual([]);
+                expect(await find({ OR: [{}] })).toEqual([]);
+                expect(await find({ OR: [{ AND: [{}] }] })).toEqual([]);
+                expect(await find({ NOT: { AND: [{}] } })).toHaveLength(6);
+
+                const countAuthors = (where: any) => authors().count(where);
+                const all = await countAuthors({});
+
+                expect(await countAuthors({ OR: [{ books: { _every: {} } }] })).toBe(all);
+                expect(await countAuthors({ NOT: { books: { _every: {} } } })).toBe(0);
+                expect(await countAuthors({ NOT: [{ name: "Ana" }, { books: { _every: {} } }] })).toBe(0);
+                expect(await find({ author: { _with: { NOT: { NOT: { name: "Bob" } } } } })).toEqual(["Gamma"]);
+                expect(await find({ OR: [{}, { title: undefined }, { pages: 10 }] })).toEqual(["Orphan"]);
                 expect(await find({ OR: [], pages: 50 })).toEqual([]);
             });
 
@@ -369,6 +407,14 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                 expect(await find({ author: null })).toEqual(["Orphan", "Sale 100% off", "Sale 1000 off"]);
                 // A filter that matches `null` can't bring the books without author
                 expect(await find({ author: { _with: { deletedAt: null } } })).toEqual(["Alpha", "Gamma", "beta"]);
+
+                // `deletedAt` is `null` in every author, so the comparison is neither true nor false
+                const removed = { deletedAt: new Date("2024-01-01T00:00:00.000Z") };
+                const orphans = ["Orphan", "Sale 100% off", "Sale 1000 off"];
+
+                expect(await find({ author: { _without: removed } })).toEqual(orphans);
+                expect(await find({ NOT: { author: { _with: removed } } })).toEqual(orphans);
+                expect(await books().updateMany({ author: { _without: removed } }, { pages: 1 })).toBe(3);
             });
 
             it("should filter by a to-many relation", async () => {
@@ -408,6 +454,13 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                 expect(await findAuthors({ _some: { NOT: { published: true } } })).toEqual(["Bob"]);
                 expect(await findAuthors({ _none: { NOT: { published: true } } })).toEqual(["Ana", "Cy"]);
                 expect(await findAuthors({ _every: { NOT: [{ pages: 100 }, { pages: 50 }] } })).toEqual(["Cy"]);
+                // The null `publishedAt` of "beta" only fails the filter when it is explicitly rejected
+                expect(await findAuthors({ _every: { publishedAt: { lte: new Date() } } })).toEqual([
+                    "Ana",
+                    "Bob",
+                    "Cy",
+                ]);
+                expect(await findAuthors({ _every: { publishedAt: { lte: new Date(), not: null } } })).toEqual(["Cy"]);
                 expect(
                     await findAuthors({ _some: { OR: [{ author: { _with: { name: "Bob" } } }, { pages: 300 }] } }),
                 ).toEqual(["Ana", "Bob"]);
@@ -1012,8 +1065,52 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
             it("should updateMany, deleteMany and report the counts", async () => {
                 expect(await books().updateMany({ pages: { lt: 25 } }, { pages: 1 })).toEqual(2);
                 expect(await books().updateMany({ title: "nope" }, { pages: 1 })).toEqual(0);
+
+                // With `ignoreCase`, alone and with a relation filter: an UPDATE/DELETE has no table alias
+                const alpha = { title: { contains: "ALPHA", ignoreCase: true } };
+
+                expect(await books().updateMany(alpha, { pages: 2 })).toEqual(1);
+                expect(await books().incrementMany("pages", 1, alpha)).toEqual(1);
+                expect(await books().deleteMany({ ...alpha, author: { _with: { name: "Bob" } } })).toEqual(0);
+                expect(await books().deleteMany({ ...alpha, author: { _with: { name: "Ana" } } })).toEqual(1);
                 expect(await books().deleteMany({ pages: 1 })).toEqual(2);
-                expect(await books().count()).toBe(4);
+                expect(await books().count()).toBe(3);
+            });
+
+            it("should updateMany and deleteMany with a where on a to-many relation", async () => {
+                const update = (where: any) => authors().updateMany(where, { deletedAt: new Date() });
+
+                expect(await update({ books: { _some: { pages: 300 } } })).toBe(1);
+                expect(await update({ books: { _none: {} } })).toBe(1);
+                expect(await update({ OR: [{ books: { _every: { title: "Gamma" } } }] })).toBe(2);
+                expect(await update({ books: { _some: { id: { in: [] } } } })).toBe(0);
+                expect(await update({ books: { _none: { OR: [] } } })).toBe(3);
+                expect(await update({ books: { _some: {} }, NOT: { books: { _every: {} } } })).toBe(0);
+                expect(
+                    await books().updateMany(
+                        { author: { _with: { books: { _some: { title: "beta" } } } } },
+                        { pages: 7 },
+                    ),
+                ).toBe(2);
+                expect(await authors().deleteMany({ books: { _none: { pages: { gt: 0 } } } })).toBe(1);
+            });
+
+            it("should updateMany and deleteMany without case, also inside and beside a relation", async () => {
+                const alpha = { title: { equals: "ALPHA", ignoreCase: true } };
+                const ana = { name: { startsWith: "AN", ignoreCase: true } };
+                const update = (where: any) => books().updateMany(where, { pages: 7 });
+
+                expect(await update({ NOT: alpha })).toBe(5);
+                expect(await update({ OR: [alpha, { title: "beta" }] })).toBe(2);
+                expect(await update({ ...alpha, author: { _with: ana } })).toBe(1);
+                expect(await update({ ...alpha, author: { _with: {} } })).toBe(1);
+                expect(await update({ author: { _without: ana } })).toBe(4);
+                expect(await authors().updateMany({ ...ana, books: { _some: alpha } }, { deletedAt: new Date() })).toBe(
+                    1,
+                );
+                expect(
+                    await books().deleteMany({ ...alpha, author: { _with: { ...ana, books: { _some: alpha } } } }),
+                ).toBe(1);
             });
 
             it("should updateMany and deleteMany with a where on a relation", async () => {

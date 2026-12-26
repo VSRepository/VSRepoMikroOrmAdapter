@@ -8,15 +8,37 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** creating an adapter with `escapeLikeWildcards: true` on SQLite or Oracle now throws `NOT_SUPPORTED`. The option never worked on them: a filter with `%`, `_` or `\` silently gave the wrong result. If it comes from `setGlobalConfig`, set `escapeLikeWildcards: false` in the config of those adapters
+
 ### Fixed
 
+- `escapeLikeWildcards` now works on SQL Server, escaping `%`, `_` and `[` with brackets. The `escapeLikePattern` helper does the same with `"mssql"` as the new optional second argument
 - `_with` with a filter that matches `null`, such as `{ author: { _with: { deletedAt: null } } }`, no longer matches the records without the relation
+- An empty `NOT`, such as `{ NOT: {} }` or `{ NOT: { name: undefined } }`, no longer filters out every record: it is ignored, as in the other adapters
+- An `OR` with only empty items, such as `{ OR: [{ name: undefined }] }`, now matches nothing, like `OR: []`. Before, it matched every record, even in `deleteMany` and `updateMany`
+- `ignoreCase` now applies to every text operator: `equals`, `not`, `in`, `notIn`, `gt`, `gte`, `lt` and `lte`. Before, only `contains`, `startsWith`, `endsWith` and `like` followed it, so a method such as `findByNameIgnoreCase` was still case-sensitive
+- `ignoreCase` no longer throws in `updateMany`, `deleteMany` and the atomic `*Many` methods
+- `updateMany`, `deleteMany` and the atomic `*Many` methods no longer throw on MySQL (error 1093, `You can't specify target table`) with `_some`, `_every` or `_none`
+- A `NOT` directly inside another one, within a relation filter, no longer generates an invalid SQL
 
 ## [Unreleased] (Português)
 
+### Alterado
+
+- **Breaking:** criar um adapter com `escapeLikeWildcards: true` no SQLite ou Oracle agora lança `NOT_SUPPORTED`. A opção nunca funcionou neles: um filtro com `%`, `_` ou `\` dava o resultado errado sem avisar. Se ela vem do `setGlobalConfig`, defina `escapeLikeWildcards: false` na config desses adapters
+
 ### Corrigido
 
+- `escapeLikeWildcards` agora funciona no SQL Server, escapando `%`, `_` e `[` com colchetes. O helper `escapeLikePattern` faz o mesmo com `"mssql"` no novo segundo argumento, opcional
 - `_with` com um filtro que aceita `null`, como `{ author: { _with: { deletedAt: null } } }`, não traz mais os registros sem a relação
+- Um `NOT` vazio, como `{ NOT: {} }` ou `{ NOT: { name: undefined } }`, não exclui mais todos os registros: ele é ignorado, como nos outros adapters
+- Um `OR` só com itens vazios, como `{ OR: [{ name: undefined }] }`, agora não bate com nada, como o `OR: []`. Antes, batia com todos os registros, até no `deleteMany` e no `updateMany`
+- `ignoreCase` agora vale para todos os operadores de texto: `equals`, `not`, `in`, `notIn`, `gt`, `gte`, `lt` e `lte`. Antes, só `contains`, `startsWith`, `endsWith` e `like` o seguiam, então um método como `findByNameIgnoreCase` ainda diferenciava maiúsculas de minúsculas
+- `ignoreCase` não lança mais erro no `updateMany`, no `deleteMany` e nos métodos atômicos `*Many`
+- `updateMany`, `deleteMany` e os métodos atômicos `*Many` não lançam mais erro no MySQL (erro 1093, `You can't specify target table`) com `_some`, `_every` ou `_none`
+- Um `NOT` diretamente dentro de outro, em um filtro de relação, não gera mais um SQL inválido
 
 ---
 

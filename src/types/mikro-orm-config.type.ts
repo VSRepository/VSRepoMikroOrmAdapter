@@ -32,8 +32,8 @@ export interface MikroOrmConfig<T> {
      * The value of `like` is never escaped. To escape only some values, keep this option off and use the
      * `escapeLikePattern` helper manually.
      *
-     * The escape uses `\`, which is the default `LIKE` escape character only in PostgreSQL, MySQL and MariaDB.
-     * Mikro ORM doesn't support the `ESCAPE` clause, so this option doesn't work as expected in SQLite and SQL Server.
+     * The escape uses `\`, or brackets on SQL Server, where `[` is escaped too. SQLite and Oracle need an `ESCAPE` clause,
+     * which Mikro ORM doesn't support, so creating an adapter with this option on throws `NOT_SUPPORTED` on them.
      *
      * @default false
      */
@@ -106,8 +106,8 @@ export interface MikroOrmGlobalConfig {
      * The value of `like` is never escaped. To escape only some values, keep this option off and use the
      * `escapeLikePattern` helper manually.
      *
-     * The escape uses `\`, which is the default `LIKE` escape character only in PostgreSQL, MySQL and MariaDB.
-     * Mikro ORM doesn't support the `ESCAPE` clause, so this option doesn't work as expected in SQLite and SQL Server.
+     * The escape uses `\`, or brackets on SQL Server, where `[` is escaped too. SQLite and Oracle need an `ESCAPE` clause,
+     * which Mikro ORM doesn't support, so creating an adapter with this option on throws `NOT_SUPPORTED` on them.
      *
      * @default false
      */
