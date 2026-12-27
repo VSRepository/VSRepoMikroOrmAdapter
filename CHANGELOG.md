@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ---
 
-## [Unreleased]
+## [0.2.1] - 2026-12-27
 
 ### Changed
 
@@ -22,7 +22,7 @@ All notable changes to this project will be documented in this file.
 - `incrementOne`, `decrementOne`, `multiplyOne` and `divideOne` no longer discard a change to the same field that was not flushed yet. Before, this only worked with `select` or `relations`
 - `sum`, `average`, `min` and `max` now include new entities that were not flushed yet, following the `flushMode`, as `count` already did
 
-## [Unreleased] (Português)
+## [0.2.1] - 2026-12-27 (Português)
 
 ### Alterado
 
