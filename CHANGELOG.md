@@ -6,6 +6,40 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking:** `updateMany` and `updateManyReturning` now throw `NOT_SUPPORTED` when the data has a many-to-many relation, before writing anything. Mikro ORM's `nativeUpdate` only writes it when the `where` is a single primary key: with any other filter, `updateMany` could delete the links of the matching records and then fail. Use `update` or `save` instead
+- `sum`, `average`, `min` and `max` now apply the Mikro ORM filters, both the ones enabled by default and the ones in `adapterOptions.filters`, as `count` already did. **The totals change for entities with a default filter.** To keep the previous result, pass `adapterOptions: { filters: false }`
+- `updateMany` and `updateManyReturning` now ignore `undefined`, also inside embedded properties, as `update` already did. Before, it wrote `NULL`. To clear a column, send `null`
+
+### Fixed
+
+- `save`, `update` and `upsert` with an entity read from the database no longer throw `Collection<...> not initialized` when it has a collection that is not loaded: the collection is left as it is
+- `save`, `update` and `upsert` no longer throw when the entity has a `ScalarReference` (`lazy` with `ref: true`). A loaded one has its value written, and one that is not loaded is left as it is
+- `save`, `update` and `upsert` with an entity that has the inverse side of a `1:1` no longer undo the link when used with `select`, `relations` or the `db` of another `EntityManager`. Before, the foreign key on the other side was **silently set to `null`**, or the call failed when it wasn't nullable
+- `incrementOne`, `decrementOne`, `multiplyOne` and `divideOne` no longer discard a change to the same field that was not flushed yet. Before, this only worked with `select` or `relations`
+- `sum`, `average`, `min` and `max` now include new entities that were not flushed yet, following the `flushMode`, as `count` already did
+
+## [Unreleased] (Português)
+
+### Alterado
+
+- **Breaking:** `updateMany` e `updateManyReturning` agora lançam `NOT_SUPPORTED` quando os dados têm uma relação many-to-many, antes de gravar qualquer coisa. O `nativeUpdate` do Mikro ORM só a grava quando o `where` é uma única chave primária: com qualquer outro filtro, o `updateMany` podia apagar os vínculos dos registros encontrados e depois falhar. Use `update` ou `save`
+- `sum`, `average`, `min` e `max` agora aplicam os filtros do Mikro ORM, tanto os ligados por padrão quanto os do `adapterOptions.filters`, como o `count` já fazia. **Os totais mudam para entidades com um filtro padrão.** Para manter o resultado anterior, passe `adapterOptions: { filters: false }`
+- `updateMany` e `updateManyReturning` agora ignoram `undefined`, inclusive dentro de propriedades embedded, como o `update` já fazia. Antes, gravavam `NULL`. Para limpar uma coluna, envie `null`
+
+### Corrigido
+
+- `save`, `update` e `upsert` com uma entidade lida do banco não lançam mais `Collection<...> not initialized` quando ela tem uma coleção não carregada: a coleção fica como está
+- `save`, `update` e `upsert` não lançam mais erro quando a entidade tem uma `ScalarReference` (`lazy` com `ref: true`). A carregada tem o valor gravado, e a não carregada fica como está
+- `save`, `update` e `upsert` com uma entidade que tem o lado inverso de um `1:1` não desfazem mais o vínculo quando usados com `select`, `relations` ou o `db` de outro `EntityManager`. Antes, a chave estrangeira do outro lado **virava `null` sem avisar**, ou a chamada falhava quando ela não aceitava `null`
+- `incrementOne`, `decrementOne`, `multiplyOne` e `divideOne` não descartam mais uma alteração no mesmo campo que ainda não passou pelo `flush`. Antes, isso só funcionava com `select` ou `relations`
+- `sum`, `average`, `min` e `max` agora incluem entidades novas que ainda não passaram pelo `flush`, seguindo o `flushMode`, como o `count` já fazia
+
+---
+
 ## [0.2.0] - 2026-12-26
 
 ### Changed
