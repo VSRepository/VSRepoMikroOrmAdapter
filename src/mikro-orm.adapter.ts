@@ -23,6 +23,8 @@ import { mapMikroOrmError } from "./resolvers/map-mikro-orm-error.resolver.js";
 import { parseMikroOrmWhere, usesIgnoreCaseOrToMany, WhereParserOptions } from "./parsers/where.parser.js";
 import { parseMikroOrmOrderBy } from "./parsers/order-by.parser.js";
 import { resolveRelationsToPopulate } from "./utils/relations-to-populate.util.js";
+import { resolveAssignableData } from "./utils/assignable-data.util.js";
+import { omitUndefined } from "./utils/omit-undefined.util.js";
 import { describeEntityFields } from "./utils/entity-fields.util.js";
 import { parseMikroOrmPagination } from "./parsers/pagination.parser.js";
 import { MikroOrmReadOptions, ReadInput, resolveMikroOrmReadOptions } from "./resolvers/read-options.resolver.js";
@@ -37,11 +39,14 @@ import {
     EntityMetadata,
     EntityName,
     EntityProperty,
+    FilterOptions,
     helper,
     LockMode,
     QueryFlag,
     raw,
+    ReferenceKind,
     SqlEntityManager,
+    Utils,
 } from "@mikro-orm/sql";
 import {
     MikroOrmMethodOptions,
@@ -476,7 +481,25 @@ export class VSRepoMikroOrmAdapter<
 
         this.debug(() => ["Populating collections before assign:", { keys }]);
 
-        await em.populate(entity as object, keys as any, scope as any);
+        await em.populate(entity as object, keys as any, scope);
+    }
+
+    /** `assign` de `data` num registro existente. Ver `resolveAssignableData` e `populateAssigned`. */
+    private async assignExisting(
+        em: Em,
+        entity: Entity,
+        data: unknown,
+        scope?: Record<string, unknown>,
+    ): Promise<void> {
+        await this.populateAssigned(em, entity, data, scope);
+
+        const assignable = resolveAssignableData(entity as object, data as Record<string, unknown>);
+
+        em.assign(entity as object, assignable as any, {
+            ignoreUndefined: true,
+            // Os valores de uma entidade já estão convertidos, e o Mikro ORM não a reconhece mais na cópia.
+            ...(Utils.isEntity(data) && { convertCustomTypes: false }),
+        });
     }
 
     /**
@@ -692,9 +715,9 @@ export class VSRepoMikroOrmAdapter<
                             await tx.lock(existing, LockMode.OPTIMISTIC, resolved.optimistic);
                         }
 
-                        await this.populateAssigned(tx, existing, data, scope);
+                        await this.assignExisting(tx, existing as Entity, data, scope);
 
-                        entity = tx.assign(existing, data, { ignoreUndefined: true });
+                        entity = existing;
                     } else {
                         entity = this.createEntity("save", tx, data, scope);
                     }
@@ -960,9 +983,7 @@ export class VSRepoMikroOrmAdapter<
                             throw this.notFound();
                         }
 
-                        await this.populateAssigned(tx, entity, obj, scope);
-
-                        tx.assign(entity, obj as any, { ignoreUndefined: true });
+                        await this.assignExisting(tx, entity, obj, scope);
 
                         await tx.flush();
 
@@ -974,6 +995,29 @@ export class VSRepoMikroOrmAdapter<
         });
     }
 
+    /**
+     * Dados do `nativeUpdate` do `updateMany` e do `updateManyReturning`: sem as chaves `undefined`, e sem N:N.
+     *
+     * O `nativeUpdate` do Mikro ORM grava uma relação N:N tirando a PK do dono do `where`, o que só funciona quando ele
+     * aponta para um único registro. Nos demais, apaga os vínculos de todos os registros e falha ao inserir os novos.
+     */
+    private resolveBulkData(operation: string, obj: DeepPartial<Entity>): Record<string, unknown> {
+        const data = omitUndefined(this.entityMetadata, obj as object) as Record<string, unknown>;
+
+        for (const key of Object.keys(data)) {
+            if (this.entityMetadata.properties[key]?.kind !== ReferenceKind.MANY_TO_MANY) continue;
+
+            throw new VSRepoAdapterError(
+                `'${operation}' can't write the many-to-many relation '${key}' of ${this.entityMetadata.className}, ` +
+                    `since it runs a native UPDATE. Use 'update' or 'save' instead.`,
+                AdapterErrorCode.NOT_SUPPORTED,
+                null,
+            );
+        }
+
+        return data;
+    }
+
     async updateMany(
         where: VSRepoWhere<Entity>,
         obj: DeepPartial<Entity>,
@@ -983,13 +1027,14 @@ export class VSRepoMikroOrmAdapter<
             const em: Em = options?.db ?? this.em;
 
             const mikroWhere = this.parseBulkWhere(where, em, pickScopeOptions(options?.adapterOptions));
+            const data = this.resolveBulkData("updateMany", obj);
 
             this.debug(() => ["Resolved args for updateMany:", { where: mikroWhere }]);
 
             const result = await em.nativeUpdate(
                 this.entity,
                 mikroWhere,
-                obj as any,
+                data as any,
                 pickScopeOptions(options?.adapterOptions),
             );
 
@@ -1019,7 +1064,12 @@ export class VSRepoMikroOrmAdapter<
         obj: DeepPartial<Entity>,
         options?: SimpleMikroOrmMethodOptions<Entity>,
     ): Promise<Entity[]> {
-        return await this.manyReturningNativeUpdate("updateManyReturning", where, () => obj as any, options);
+        return await this.manyReturningNativeUpdate(
+            "updateManyReturning",
+            where,
+            () => this.resolveBulkData("updateManyReturning", obj),
+            options,
+        );
     }
 
     /**
@@ -1124,11 +1174,11 @@ export class VSRepoMikroOrmAdapter<
                         const existing = await this.findFirst(tx, mikroWhere, { find, optimistic });
 
                         if (existing) {
-                            await this.populateAssigned(tx, existing, update, scope);
+                            await this.assignExisting(tx, existing, update, scope);
                         }
 
                         const entity = existing
-                            ? tx.assign(existing, update as any, { ignoreUndefined: true })
+                            ? existing
                             : this.createEntity("upsert", tx, create as Record<string, unknown>, scope);
 
                         await tx.flush();
@@ -1178,6 +1228,10 @@ export class VSRepoMikroOrmAdapter<
                                 read,
                             },
                         ]);
+
+                        // A expressão substitui o valor do campo na entidade: sem persistir antes, uma alteração pendente
+                        // nele seria descartada em silêncio.
+                        await tx.flush();
 
                         const entity = await this.findFirst(tx, mikroWhere, { find, optimistic });
 
@@ -1371,15 +1425,18 @@ export class VSRepoMikroOrmAdapter<
 
             this.debug(() => [`Resolved args for ${methodName}:`, { where: mikroWhere, field, operation }]);
 
-            const { connectionType, schema, logging } = pickCountOptions(options?.adapterOptions);
+            const { connectionType, schema, logging, filters } = pickCountOptions(options?.adapterOptions);
             const qb = em.createQueryBuilder(this.entity, undefined, connectionType as any, logging as any);
 
             if (typeof schema === "string") qb.withSchema(schema);
 
-            const result = await qb
-                .select(raw(`${operation}(${this.getQuotedColumnName(field)}) as aggregated`))
-                .where(mikroWhere)
-                .execute<{ aggregated: unknown }>("get");
+            qb.select(raw(`${operation}(${this.getQuotedColumnName(field)}) as aggregated`)).where(mikroWhere);
+
+            // O query builder não faz nenhum dos dois sozinho, ao contrário do `em.count` e do `em.find`.
+            await qb.applyFilters(filters as FilterOptions | undefined);
+            await em.tryFlush(this.entity, {});
+
+            const result = await qb.execute<{ aggregated: unknown }>("get");
 
             return result.aggregated != null ? Number(result.aggregated) : null;
         });
