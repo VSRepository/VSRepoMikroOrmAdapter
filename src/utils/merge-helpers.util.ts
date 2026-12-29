@@ -209,7 +209,7 @@ function collectionItemFactory<F extends AnyCollection | null | undefined = any>
 export function mergeCollection<F extends AnyCollection | null | undefined = any>(options: MergeCollectionOptions<F>) {
     const where = "mergeCollection";
 
-    return (target: F, source: DeepPartial<F>): F => {
+    return (target: F | undefined, source: DeepPartial<F>): F => {
         const collection = requireCollection(target, where);
 
         if (!collection.isInitialized()) {
@@ -254,7 +254,7 @@ export function mergeCollection<F extends AnyCollection | null | undefined = any
             }
         }
 
-        return target;
+        return target as F;
     };
 }
 
@@ -272,7 +272,7 @@ export function concatCollection<F extends AnyCollection | null | undefined = an
 ) {
     const where = "concatCollection";
 
-    return (target: F, source: DeepPartial<F>): F => {
+    return (target: F | undefined, source: DeepPartial<F>): F => {
         const collection = requireCollection(target, where);
         const toItem = collectionItemFactory<F>(collection, options, where);
         const field = options.deduplicateBy;
@@ -295,7 +295,7 @@ export function concatCollection<F extends AnyCollection | null | undefined = an
             collection.add(toItem(incoming as DeepPartial<CollectionItemOf<F>>) as object);
         }
 
-        return target;
+        return target as F;
     };
 }
 
@@ -310,7 +310,7 @@ export function replaceCollection<F extends AnyCollection | null | undefined = a
 ) {
     const where = "replaceCollection";
 
-    return (target: F, source: DeepPartial<F>): F => {
+    return (target: F | undefined, source: DeepPartial<F>): F => {
         const collection = requireCollection(target, where);
         const toItem = collectionItemFactory<F>(collection, options, where);
 
@@ -318,7 +318,7 @@ export function replaceCollection<F extends AnyCollection | null | undefined = a
             sourceItems<CollectionItemOf<F>>(source).map(item => toItem(item as DeepPartial<CollectionItemOf<F>>)),
         );
 
-        return target;
+        return target as F;
     };
 }
 
@@ -366,7 +366,7 @@ export function mergeReference<F extends AnyReference | null | undefined = any>(
 ) {
     const where = "mergeReference";
 
-    return (target: F, source: DeepPartial<F>): F => {
+    return (target: F | undefined, source: DeepPartial<F>): F => {
         const replacement = referenceOfSource<ReferenceEntityOf<F>>(source);
 
         if (replacement) return replacement as unknown as F;
@@ -400,7 +400,7 @@ export function replaceReference<F extends AnyReference | null | undefined = any
 ) {
     const where = "replaceReference";
 
-    return (target: F, source: DeepPartial<F>): F => {
+    return (target: F | undefined, source: DeepPartial<F>): F => {
         const replacement = referenceOfSource<ReferenceEntityOf<F>>(source);
 
         if (replacement) return replacement as unknown as F;
@@ -409,7 +409,7 @@ export function replaceReference<F extends AnyReference | null | undefined = any
         const current = target ? (target as AnyReference).unwrap() : undefined;
         const { em, meta } = managedContext(current);
 
-        if (current && meta && isOnlyPk(data, meta) && pointsToSameEntity(current, data, meta)) return target;
+        if (current && meta && isOnlyPk(data, meta) && pointsToSameEntity(current, data, meta)) return target as F;
 
         const entity = createEntity(em, meta, data as DeepPartial<object>, options.create as never, where);
 
@@ -425,7 +425,7 @@ export function replaceReference<F extends AnyReference | null | undefined = any
  * @publicApi
  */
 export function replaceScalarReference<F extends ScalarReference<any> | null | undefined = any>() {
-    return (target: F, source: DeepPartial<F>): F => {
+    return (target: F | undefined, source: DeepPartial<F>): F => {
         const value = ScalarReference.isScalarReference(source) ? source.unwrap() : source;
 
         if (target) {

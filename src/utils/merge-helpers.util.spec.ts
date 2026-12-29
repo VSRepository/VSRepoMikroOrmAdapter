@@ -317,3 +317,29 @@ describe("replaceScalarReference", () => {
         expect(row[0]!.notes).toBe("changed");
     });
 });
+
+describe("target undefined", () => {
+    it.each([
+        ["mergeCollection", mergeCollection<Book["tags"]>({ pk: "id" })],
+        ["concatCollection", concatCollection<Book["tags"]>()],
+        ["replaceCollection", replaceCollection<Book["tags"]>()],
+    ])("%s should throw a clear error", (name, customFn) => {
+        expect(() => customFn(undefined, [{ id: 1 }])).toThrow(
+            `${name}: the current value of the field is not a collection (got undefined).`,
+        );
+    });
+
+    it.each([
+        ["mergeReference", mergeReference<Ref<Author>>],
+        ["replaceReference", replaceReference<Ref<Author>>],
+    ])("%s should create the reference", (_name, helper) => {
+        const em = orm.em.fork();
+        const customFn = helper({ create: data => em.create(Author, data as Author) });
+
+        expect(customFn(undefined, { id: 7, name: "Cris" }).unwrap()).toMatchObject({ id: 7, name: "Cris" });
+    });
+
+    it("replaceScalarReference should create the wrapper", () => {
+        expect(replaceScalarReference<ScalarRef<string>>()(undefined, "new").unwrap()).toBe("new");
+    });
+});

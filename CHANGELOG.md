@@ -6,6 +6,20 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- The `customFn` returned by the merge helpers (`mergeCollection`, `concatCollection`, `replaceCollection`, `mergeReference`, `replaceReference` and `replaceScalarReference`) now accepts an `undefined` `target` in its type
+
+## [Unreleased] (Português)
+
+### Alterado
+
+- A `customFn` retornada pelos helpers de merge (`mergeCollection`, `concatCollection`, `replaceCollection`, `mergeReference`, `replaceReference` e `replaceScalarReference`) agora aceita `target` `undefined` no tipo
+
+---
+
 ## [0.2.1] - 2026-12-27
 
 ### Changed
