@@ -24,7 +24,6 @@ Implementação de `VSRepoAdapter` para o [VSRepository v3](https://github.com/V
 - [Instalação](#instalação)
 - [Uso básico](#uso-básico)
 - [Config do construtor](#config-do-construtor)
-    - [Chaves primárias compostas](#chaves-primárias-compostas)
 - [Config global](#config-global)
 - [Leitura](#leitura)
     - [`where`](#where)

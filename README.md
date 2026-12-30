@@ -24,7 +24,6 @@
 - [Installation](#installation)
 - [Basic usage](#basic-usage)
 - [Constructor config](#constructor-config)
-    - [Composite primary keys](#composite-primary-keys)
 - [Global config](#global-config)
 - [Reading](#reading)
     - [`where`](#where)
