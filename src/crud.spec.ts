@@ -922,6 +922,158 @@ describe("create com chave primária só referenciada", () => {
     });
 });
 
+describe("chave primária nula ou que é chave estrangeira", () => {
+    class User {
+        id!: number;
+        name!: string;
+    }
+
+    /** A PK é a FK `user`, e `name` existe nas duas entidades. */
+    class Profile {
+        user!: User;
+        bio!: string;
+        name?: string | null;
+    }
+
+    class Note {
+        id: string | null = null;
+        title!: string;
+        deletedAt?: Date | null;
+    }
+
+    const entities = [
+        new EntitySchema<User>({
+            class: User,
+            properties: { id: { type: "number", primary: true }, name: { type: "string" } },
+        }),
+        new EntitySchema<Profile>({
+            class: Profile,
+            properties: {
+                user: { kind: "1:1", entity: () => User, primary: true },
+                bio: { type: "string" },
+                name: { type: "string", nullable: true },
+            },
+        }),
+        new EntitySchema<Note>({
+            class: Note,
+            filters: { notDeleted: { name: "notDeleted", cond: { deletedAt: null }, default: true } },
+            properties: {
+                id: { type: "uuid", primary: true, onCreate: () => crypto.randomUUID() },
+                title: { type: "string" },
+                deletedAt: { type: "datetime", nullable: true },
+            },
+        }),
+    ];
+
+    let orm: MikroORM;
+
+    const profileRepo = (em = orm.em.fork()) => new VSRepoMikroOrmAdapter<Profile>(em, { entity: Profile });
+    const profilesInDb = async () =>
+        (await orm.em.fork().find(Profile, {}, { populate: ["user"], orderBy: { user: { id: "asc" } } })).map(
+            ({ user, bio }) => [user.id, user.name, bio],
+        );
+
+    beforeAll(async () => {
+        orm = await MikroORM.init({ dbName: ":memory:", entities });
+    });
+
+    afterAll(async () => {
+        await orm.close();
+    });
+
+    beforeEach(async () => {
+        await orm.schema.refresh();
+
+        const em = orm.em.fork();
+        const ana = em.create(User, { id: 1, name: "Ana" });
+        em.create(User, { id: 2, name: "Bob" });
+        em.create(Profile, { user: ana, bio: "bio da Ana", name: "Ana" });
+        await em.flush();
+    });
+
+    describe("save", () => {
+        it("should create the record with a new nested user, without touching the profile of another one", async () => {
+            await profileRepo().save({ user: { name: "Ana" }, bio: "outra Ana" });
+
+            expect(await profilesInDb()).toEqual([
+                [1, "Ana", "bio da Ana"],
+                [3, "Ana", "outra Ana"],
+            ]);
+        });
+
+        it.each([
+            ["id", () => 1],
+            ["object", () => ({ id: 1 })],
+            ["entity", (em: EntityManager) => em.getReference(User, 1)],
+        ])("should update the existing record when the foreign key is given as %s", async (_, userOf) => {
+            const em = orm.em.fork();
+
+            await profileRepo(em).save({ user: userOf(em), bio: "nova" } as any);
+
+            expect(await profilesInDb()).toEqual([[1, "Ana", "nova"]]);
+        });
+
+        it("should insert a record that was only referenced when the foreign key is given as object", async () => {
+            const em = orm.em.fork();
+            em.getReference(Profile, 2 as any);
+
+            await profileRepo(em).save({ user: { id: 2 }, bio: "bio do Bob" });
+
+            expect(await profilesInDb()).toEqual([
+                [1, "Ana", "bio da Ana"],
+                [2, "Bob", "bio do Bob"],
+            ]);
+        });
+
+        it.each([
+            ["with the global filter", undefined],
+            ["without the global filter", { filters: false as const }],
+        ])("should create a record for each null primary key %s", async (_, adapterOptions) => {
+            const noteRepo = () => new VSRepoMikroOrmAdapter<Note>(orm.em.fork(), { entity: Note });
+
+            await noteRepo().save({ id: null, title: "a" }, { adapterOptions });
+            await noteRepo().save({ id: null, title: "b" }, { adapterOptions });
+
+            const notes = await orm.em.fork().find(Note, {}, { orderBy: { title: "asc" } });
+
+            expect(notes.map(note => [note.title, typeof note.id])).toEqual([
+                ["a", "string"],
+                ["b", "string"],
+            ]);
+        });
+    });
+
+    describe("create", () => {
+        const users = [
+            ["id", (_em: EntityManager, id: number) => id],
+            ["object", (_em: EntityManager, id: number) => ({ id })],
+            ["entity", (em: EntityManager, id: number) => em.getReference(User, id)],
+        ] as const;
+
+        it.each(users)("should insert a record that was only referenced, with the user as %s", async (_, userOf) => {
+            const em = orm.em.fork();
+            em.getReference(Profile, 2 as any);
+
+            await profileRepo(em).create({ user: userOf(em, 2), bio: "bio do Bob" } as any);
+
+            expect(await profilesInDb()).toEqual([
+                [1, "Ana", "bio da Ana"],
+                [2, "Bob", "bio do Bob"],
+            ]);
+        });
+
+        it.each(users)("should refuse a duplicate of a loaded record, with the user as %s", async (_, userOf) => {
+            const em = orm.em.fork();
+            await em.find(Profile, {});
+
+            await expect(profileRepo(em).create({ user: userOf(em, 1), bio: "dup" } as any)).rejects.toMatchObject({
+                code: AdapterErrorCode.UNIQUE_CONSTRAINT_VIOLATION,
+            });
+            expect(await profilesInDb()).toEqual([[1, "Ana", "bio da Ana"]]);
+        });
+    });
+});
+
 describe("chave primária composta", () => {
     class User {
         id!: number;

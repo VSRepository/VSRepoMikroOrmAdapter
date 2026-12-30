@@ -25,6 +25,7 @@ import { parseMikroOrmOrderBy } from "./parsers/order-by.parser.js";
 import { resolveRelationsToPopulate } from "./utils/relations-to-populate.util.js";
 import { resolveAssignableData } from "./utils/assignable-data.util.js";
 import { omitUndefined } from "./utils/omit-undefined.util.js";
+import { primaryKeyOf } from "./utils/primary-key.util.js";
 import { describeEntityFields } from "./utils/entity-fields.util.js";
 import { parseMikroOrmPagination } from "./parsers/pagination.parser.js";
 import { MikroOrmReadOptions, ReadInput, resolveMikroOrmReadOptions } from "./resolvers/read-options.resolver.js";
@@ -347,10 +348,10 @@ export class VSRepoMikroOrmAdapter<
         data: Record<string, unknown>,
         scope: Record<string, unknown>,
     ): Entity {
-        const pk = data[this.pkName];
+        const pk = primaryKeyOf(data, this.entityMetadata);
 
         const managed =
-            pk === undefined || pk === null
+            pk === undefined
                 ? undefined
                 : tx
                       .getUnitOfWork()
@@ -359,14 +360,14 @@ export class VSRepoMikroOrmAdapter<
         if (managed && helper(managed).__initialized) {
             throw new VSRepoAdapterError(
                 `'${operation}' failed: an entity '${this.entityMetadata.className}' with ${this.pkName} ` +
-                    `'${typeof pk === "object" ? JSON.stringify(pk) : String(pk as any)}' ` +
+                    `'${typeof pk === "object" ? JSON.stringify(pk) : String(pk)}' ` +
                     `is already managed by this EntityManager, so a duplicate would be merged instead of inserted`,
                 AdapterErrorCode.UNIQUE_CONSTRAINT_VIOLATION,
                 null,
             );
         }
 
-        const entity = tx.create(this.entity, data as any, this.createOptions(scope));
+        const entity = tx.create(this.entity, data, this.createOptions(scope));
 
         // Sem snapshot, o UnitOfWork trata a entidade como nova (INSERT, hooks `beforeCreate`/`onCreate`, versão).
         if (managed) helper(entity).__originalEntityData = undefined;
@@ -714,7 +715,7 @@ export class VSRepoMikroOrmAdapter<
         scope: Record<string, unknown>,
     ): Promise<Entity> {
         const data = obj as any;
-        const pk = data[this.pkName];
+        const pk = primaryKeyOf(data, this.entityMetadata);
 
         return await this.runTransactional(em, async parent =>
             this.writeThenRead(
@@ -723,7 +724,8 @@ export class VSRepoMikroOrmAdapter<
                 async tx => {
                     this.debug(() => ["Saving a record:", { pk, read }]);
 
-                    const existing = pk === undefined ? null : await tx.findOne(this.entity, pk, resolved.find);
+                    const existing =
+                        pk === undefined ? null : await tx.findOne(this.entity, { [this.pkName]: pk }, resolved.find);
 
                     let entity;
 
@@ -732,7 +734,7 @@ export class VSRepoMikroOrmAdapter<
                             await tx.lock(existing, LockMode.OPTIMISTIC, resolved.optimistic);
                         }
 
-                        await this.assignExisting(tx, existing as Entity, data, scope);
+                        await this.assignExisting(tx, existing, data, scope);
 
                         entity = existing;
                     } else {

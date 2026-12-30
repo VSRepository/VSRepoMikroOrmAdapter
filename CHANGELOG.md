@@ -15,6 +15,12 @@ All notable changes to this project will be documented in this file.
 - `vsrepo` peer dependency updated to `^3.0.0-dev.15`
 - `@mikro-orm/sql` peer dependency updated to `^7.2.17`
 
+### Fixed
+
+- `save` with a `null` primary key now creates the record. It failed or, with a global filter enabled, could **silently overwrite an unrelated record**
+- `save` with a primary key that is a foreign key now accepts the relation as an object or entity: `{ user: { id: 1 } }` finds the existing record instead of failing, and a new nested user creates the record instead of possibly **overwriting the one of another user**
+- `create` with a primary key that is a foreign key, given as an object or entity, now inserts a record that was only referenced (`getReference`), instead of returning success without writing it, and refuses a duplicate of a loaded record with `UNIQUE_CONSTRAINT_VIOLATION`
+
 ## [Unreleased] (Português)
 
 ### Alterado
@@ -23,6 +29,12 @@ All notable changes to this project will be documented in this file.
 - A `customFn` retornada pelos helpers de merge (`mergeCollection`, `concatCollection`, `replaceCollection`, `mergeReference`, `replaceReference` e `replaceScalarReference`) agora aceita `target` `undefined` no tipo
 - A peer dependency `vsrepo` foi atualizada para a `^3.0.0-dev.15`
 - A peer dependency `@mikro-orm/sql` foi atualizada para a `^7.2.17`
+
+### Corrigido
+
+- O `save` com chave primária `null` agora cria o registro. Antes ele falhava ou, com um filtro global ativo, podia **sobrescrever em silêncio um registro sem relação nenhuma**
+- O `save` com chave primária que é chave estrangeira agora aceita a relação como objeto ou entidade: `{ user: { id: 1 } }` acha o registro existente em vez de falhar, e um usuário novo aninhado cria o registro em vez de poder **sobrescrever o de outro usuário**
+- O `create` com chave primária que é chave estrangeira, passada como objeto ou entidade, agora insere um registro que só tinha sido referenciado (`getReference`), em vez de devolver sucesso sem gravar, e recusa o duplicado de um registro carregado com `UNIQUE_CONSTRAINT_VIOLATION`
 
 ---
 
