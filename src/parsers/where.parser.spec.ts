@@ -55,6 +55,18 @@ describe("parseMikroOrmWhere", () => {
         expect(parse({ pages: { not: { in: [1, 2] } } })).toEqual({ $and: [{ $not: { pages: { $in: [1, 2] } } }] });
     });
 
+    it("should negate a primary key inside the field", () => {
+        const meta: any = { properties: { id: { primary: true, fieldNames: ["id"] } } };
+        const parsePk = (id: any) => parseMikroOrmWhere({ id } as any, meta);
+
+        expect(parsePk({ not: { in: [1, 2] } })).toEqual({ $and: [{ id: { $not: { $in: [1, 2] } } }] });
+        expect(parsePk({ not: { gt: 1, lt: 3 } })).toEqual({ $and: [{ id: { $not: { $gt: 1, $lt: 3 } } }] });
+        expect(parsePk({ not: { between: [1, 5], gte: 2 } })).toEqual({
+            $and: [{ $or: [{ id: { $not: { $gte: 1, $lte: 5 } } }, { id: { $not: { $gte: 2 } } }] }],
+        });
+        expect(parsePk({ not: {} })).toEqual({});
+    });
+
     it("should convert the string filters into $like patterns", () => {
         expect(parse({ title: { contains: "a" } })).toEqual({ title: { $like: "%a%" } });
         expect(parse({ title: { startsWith: "a" } })).toEqual({ title: { $like: "a%" } });

@@ -20,6 +20,10 @@ All notable changes to this project will be documented in this file.
 - `save` with a `null` primary key now creates the record. It failed or, with a global filter enabled, could **silently overwrite an unrelated record**
 - `save` with a primary key that is a foreign key now accepts the relation as an object or entity: `{ user: { id: 1 } }` finds the existing record instead of failing, and a new nested user creates the record instead of possibly **overwriting the one of another user**
 - `create` with a primary key that is a foreign key, given as an object or entity, now inserts a record that was only referenced (`getReference`), instead of returning success without writing it, and refuses a duplicate of a loaded record with `UNIQUE_CONSTRAINT_VIOLATION`
+- `not` with operators (e.g. `{ id: { not: { in: [1] } } }`) on the primary key of a relation now compares the table of the relation. It compared the one of the root entity, so it returned wrong records and `updateMany` and `deleteMany` could **change or delete the wrong ones**
+- On MySQL and MariaDB, `updateMany`, `deleteMany` and the numeric `*Many` methods now apply Mikro ORM's global filters to the relations of the `where`, when it has `ignoreCase` or a to-many filter. Without them, records outside of the filter were **changed or deleted**
+- `updateMany`, `deleteMany` and the numeric `*Many` methods no longer fail with an ambiguous column when `ignoreCase` is used on an entity whose global filter needs a join
+- On MariaDB, bulk writes with `ignoreCase` or a to-many filter no longer rely on a subquery that the server optimizes incorrectly when the primary key is converted in SQL, which made them affect the whole table
 
 ## [Unreleased] (Português)
 
@@ -35,6 +39,10 @@ All notable changes to this project will be documented in this file.
 - O `save` com chave primária `null` agora cria o registro. Antes ele falhava ou, com um filtro global ativo, podia **sobrescrever em silêncio um registro sem relação nenhuma**
 - O `save` com chave primária que é chave estrangeira agora aceita a relação como objeto ou entidade: `{ user: { id: 1 } }` acha o registro existente em vez de falhar, e um usuário novo aninhado cria o registro em vez de poder **sobrescrever o de outro usuário**
 - O `create` com chave primária que é chave estrangeira, passada como objeto ou entidade, agora insere um registro que só tinha sido referenciado (`getReference`), em vez de devolver sucesso sem gravar, e recusa o duplicado de um registro carregado com `UNIQUE_CONSTRAINT_VIOLATION`
+- O `not` com operadores (ex.: `{ id: { not: { in: [1] } } }`) na chave primária de uma relação agora compara a tabela da relação. Antes ele comparava a da entidade raiz, então devolvia registros errados, e o `updateMany` e o `deleteMany` podiam **alterar ou apagar os errados**
+- No MySQL e no MariaDB, o `updateMany`, o `deleteMany` e os métodos numéricos `*Many` agora aplicam os filtros globais do Mikro ORM às relações do `where`, quando ele tem `ignoreCase` ou um filtro to-many. Sem eles, registros fora do filtro eram **alterados ou apagados**
+- O `updateMany`, o `deleteMany` e os métodos numéricos `*Many` não falham mais com coluna ambígua quando o `ignoreCase` é usado em uma entidade cujo filtro global precisa de um join
+- No MariaDB, as escritas em massa com `ignoreCase` ou um filtro to-many não dependem mais de uma subquery que o servidor otimiza errado quando a chave primária é convertida em SQL, o que fazia elas atingirem a tabela toda
 
 ---
 

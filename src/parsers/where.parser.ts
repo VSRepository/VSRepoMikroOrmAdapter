@@ -83,6 +83,20 @@ function toCondition(field: string, parsed: ParsedField): Condition {
     return condition;
 }
 
+/**
+ * Nega as condições de uma PK dentro do próprio campo (`{ id: { $not: ... } }`). Dentro de uma relação, o Mikro ORM troca o
+ * alias da PK pelo da entidade raiz em um `{ $and: [{ $not: { id } }] }`, e compararia a tabela errada.
+ *
+ * Contorna https://github.com/mikro-orm/mikro-orm/issues/9104: com a correção na versão mínima, basta o `$not` de fora.
+ */
+function negatePrimaryKey(field: string, { main, extras }: ParsedField): Condition | undefined {
+    const conditions = [...(main === undefined ? [] : [{ [field]: main }]), ...extras].map(condition =>
+        isPlainObject(condition[field]) ? { [field]: { $not: condition[field] } } : { $not: condition },
+    );
+
+    return conditions.length > 1 ? { $or: conditions } : conditions[0];
+}
+
 function parseField(
     field: string,
     value: unknown,
@@ -169,8 +183,17 @@ function parseField(
                     break;
                 }
 
-                // O Mikro ORM não tem `$not` no nível do campo, então a negação vai para o nível do `where`.
-                const inner = toCondition(field, parseField(field, { ignoreCase, ...operand }, meta, options));
+                const parsed = parseField(field, { ignoreCase, ...operand }, meta, options);
+
+                // Uma PK que é FK já sai com o alias certo no `$not` de fora, e erra com ele dentro do campo.
+                if (prop?.primary && !targetMeta) {
+                    const negated = negatePrimaryKey(field, parsed);
+
+                    if (negated) extras.push(negated);
+                    break;
+                }
+
+                const inner = toCondition(field, parsed);
 
                 if (Object.keys(inner).length > 0) extras.push({ $not: inner });
                 break;

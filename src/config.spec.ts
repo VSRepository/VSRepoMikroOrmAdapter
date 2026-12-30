@@ -810,6 +810,16 @@ describe("compatibilidade com Oracle", () => {
             expect(await isWrapped("mysql", { name: "a" })).toBe(false);
         });
 
+        it("should select distinct keys, so MariaDB doesn't merge the subqueries", async () => {
+            const spy = vi.spyOn(EntityManager.prototype, "nativeDelete").mockResolvedValue(0);
+
+            await new VSRepoMikroOrmAdapter<any>(orm.em.fork(), { entity: Author, provider: "mysql" }).deleteMany(
+                toMany,
+            );
+
+            expect(String((spy.mock.calls.at(-1)![1] as any).id.$in.sql)).toContain("from (select distinct ");
+        });
+
         it.each(["postgresql", "sqlite", "mssql", "oracledb"] as const)(
             "should not be wrapped on %s",
             async provider => {

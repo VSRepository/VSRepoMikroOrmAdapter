@@ -926,6 +926,7 @@ describe("chave primária nula ou que é chave estrangeira", () => {
     class User {
         id!: number;
         name!: string;
+        profile?: Profile | null;
     }
 
     /** A PK é a FK `user`, e `name` existe nas duas entidades. */
@@ -944,12 +945,16 @@ describe("chave primária nula ou que é chave estrangeira", () => {
     const entities = [
         new EntitySchema<User>({
             class: User,
-            properties: { id: { type: "number", primary: true }, name: { type: "string" } },
+            properties: {
+                id: { type: "number", primary: true },
+                name: { type: "string" },
+                profile: { kind: "1:1", entity: () => Profile, mappedBy: "user", nullable: true },
+            },
         }),
         new EntitySchema<Profile>({
             class: Profile,
             properties: {
-                user: { kind: "1:1", entity: () => User, primary: true },
+                user: { kind: "1:1", entity: () => User, primary: true, inversedBy: "profile" },
                 bio: { type: "string" },
                 name: { type: "string", nullable: true },
             },
@@ -989,6 +994,18 @@ describe("chave primária nula ou que é chave estrangeira", () => {
         em.create(User, { id: 2, name: "Bob" });
         em.create(Profile, { user: ana, bio: "bio da Ana", name: "Ana" });
         await em.flush();
+    });
+
+    it("should filter by a not on a primary key that is a foreign key, inside a relation", async () => {
+        const find = async (not: object) =>
+            (
+                await new VSRepoMikroOrmAdapter<User>(orm.em.fork(), { entity: User }).findMany({
+                    profile: { _with: { user: { not } } },
+                } as any)
+            ).map(user => user.id);
+
+        expect(await find({ in: [2] })).toEqual([1]);
+        expect(await find({ in: [1] })).toEqual([]);
     });
 
     describe("save", () => {
@@ -1195,6 +1212,159 @@ describe("chave primária composta", () => {
         );
 
         expect(found?.teams.getItems().map(team => team.id)).toEqual([1, 2]);
+    });
+});
+
+describe("escritas em massa e filtros de relação", () => {
+    class Org {
+        id!: number;
+        name!: string;
+        active!: boolean;
+    }
+
+    class Member {
+        id!: number;
+        name!: string;
+        age!: number;
+        org!: Org;
+        tasks = new Collection<Task>(this);
+    }
+
+    class Task {
+        id!: number;
+        name!: string;
+        deleted!: boolean;
+        member?: Member | null;
+    }
+
+    const id = { type: "number", primary: true } as const;
+
+    const entities = [
+        new EntitySchema<Org>({
+            class: Org,
+            properties: { id, name: { type: "string" }, active: { type: "boolean" } },
+        }),
+        new EntitySchema<Member>({
+            class: Member,
+            // Um filtro global que precisa de um join
+            filters: { activeOrg: { name: "activeOrg", cond: { org: { active: true } }, default: true } },
+            properties: {
+                id,
+                name: { type: "string" },
+                age: { type: "number" },
+                org: { kind: "m:1", entity: () => Org },
+                tasks: { kind: "1:m", entity: () => Task, mappedBy: "member" },
+            },
+        }),
+        new EntitySchema<Task>({
+            class: Task,
+            filters: { notDeleted: { name: "notDeleted", cond: { deleted: false }, default: true } },
+            properties: {
+                id,
+                name: { type: "string" },
+                deleted: { type: "boolean" },
+                member: { kind: "m:1", entity: () => Member, nullable: true },
+            },
+        }),
+    ];
+
+    let orm: MikroORM;
+
+    // O provider `mysql` é forçado em uma conexão SQLite: exercita a subquery dupla, que o SQLite também aceita.
+    const members = (provider?: "mysql") =>
+        new VSRepoMikroOrmAdapter<Member>(orm.em.fork(), { entity: Member, provider });
+    const agesInDb = async () =>
+        (await orm.em.fork().find(Member, {}, { filters: false, orderBy: { id: "asc" } })).map(({ age }) => age);
+
+    beforeAll(async () => {
+        orm = await MikroORM.init({ dbName: ":memory:", entities });
+    });
+
+    afterAll(async () => {
+        await orm.close();
+    });
+
+    beforeEach(async () => {
+        await orm.schema.refresh();
+
+        const em = orm.em.fork();
+        await em.insertMany(Org, [
+            { id: 1, name: "x", active: true },
+            { id: 2, name: "y", active: false },
+        ]);
+        await em.insertMany(Member, [
+            { id: 1, name: "Ana", age: 1, org: 1 },
+            { id: 2, name: "ana", age: 1, org: 2 },
+            { id: 3, name: "Bob", age: 1, org: 1 },
+        ] as any);
+        await em.insertMany(Task, [
+            { id: 11, name: "t", deleted: false, member: 1 },
+            { id: 12, name: "t", deleted: false, member: 2 },
+            { id: 13, name: "t", deleted: true, member: 3 },
+        ] as any);
+    });
+
+    describe.each([undefined, "mysql"] as const)("provider %s", provider => {
+        it("should apply the global filters of the relations of the where", async () => {
+            const some = { tasks: { _some: { name: "t" } } };
+
+            expect(await members(provider).count(some)).toBe(1);
+            expect(await members(provider).updateMany(some, { age: 5 })).toBe(1);
+            expect(await members(provider).incrementMany("age", 2, { tasks: { _none: { name: "t" } } })).toBe(1);
+            expect(await agesInDb()).toEqual([5, 1, 3]);
+            expect(await members(provider).deleteMany(some)).toBe(1);
+            expect(await agesInDb()).toEqual([1, 3]);
+        });
+
+        it("should respect adapterOptions.filters in the relations of the where", async () => {
+            const options = { adapterOptions: { filters: { notDeleted: false } } };
+
+            expect(await members(provider).updateMany({ tasks: { _some: { name: "t" } } }, { age: 5 }, options)).toBe(
+                2,
+            );
+            expect(await agesInDb()).toEqual([5, 1, 5]);
+        });
+
+        it("should accept ignoreCase when a global filter needs a join", async () => {
+            const ana = { name: { equals: "ANA", ignoreCase: true } };
+
+            expect(await members(provider).updateMany(ana, { age: 5 })).toBe(1);
+            expect(await members(provider).incrementMany("age", 2, ana)).toBe(1);
+            expect(await agesInDb()).toEqual([7, 1, 1]);
+            expect(await members(provider).deleteMany(ana)).toBe(1);
+            expect(await agesInDb()).toEqual([1, 1]);
+        });
+
+        it("should accept ignoreCase when the global filter that needs a join is disabled", async () => {
+            const ana = { name: { equals: "ANA", ignoreCase: true } };
+            const options = { adapterOptions: { filters: { activeOrg: false } } };
+
+            expect(await members(provider).updateMany(ana, { age: 5 }, options)).toBe(2);
+            expect(await agesInDb()).toEqual([5, 5, 1]);
+        });
+
+        it("should compare a not on the primary key of a relation with the table of the relation", async () => {
+            const where = { tasks: { _some: { id: { not: { in: [11] } } } } };
+            const options = { adapterOptions: { filters: false as const } };
+
+            expect((await members(provider).findMany(where, options)).map(member => member.id)).toEqual([2, 3]);
+            expect(await members(provider).updateMany(where, { age: 5 }, options)).toBe(2);
+            expect(await agesInDb()).toEqual([1, 5, 5]);
+        });
+    });
+
+    it("should negate the primary key of a to-one relation, and all the operators of the not together", async () => {
+        const tasks = async (where: any) =>
+            (
+                await new VSRepoMikroOrmAdapter<Task>(orm.em.fork(), { entity: Task }).findMany(where, {
+                    order: { id: "asc" },
+                    adapterOptions: { filters: false },
+                })
+            ).map(task => task.id);
+
+        expect(await tasks({ member: { _with: { id: { not: { equals: 2 } } } } })).toEqual([11, 13]);
+        expect(await tasks({ member: { _with: { id: { not: { gt: 1, lt: 3 } } } } })).toEqual([11, 13]);
+        expect(await tasks({ id: { not: { between: [11, 12] } } })).toEqual([13]);
     });
 });
 

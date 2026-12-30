@@ -267,8 +267,8 @@ export class VSRepoMikroOrmAdapter<
      * sendo alterada (erro 1093), então neles um filtro com `ignoreCase` ou em uma relação to-many vai em uma subquery
      * envolvida em outra.
      */
-    private parseBulkWhere(where: VSRepoWhere<Entity>, em: Em, scope: Record<string, unknown>): any {
-        if (this.provider !== "mysql") return this.parseBulkWithoutSubquery(where, em);
+    private async parseBulkWhere(where: VSRepoWhere<Entity>, em: Em, scope: Record<string, unknown>): Promise<any> {
+        if (this.provider !== "mysql") return await this.parseBulkWithoutSubquery(where, em, scope);
         if (!usesIgnoreCaseOrToMany(where)) return this.parseWhere(where);
 
         const qb = em
@@ -277,6 +277,13 @@ export class VSRepoMikroOrmAdapter<
             .where(this.parseWhere(where));
 
         if (typeof scope.schema === "string") qb.withSchema(scope.schema);
+
+        // Sem o `distinct`, o otimizador do MariaDB funde as subqueries e, quando a PK tem conversão em SQL, devolve
+        // todas as linhas.
+        qb.distinct();
+
+        // O `nativeUpdate`/`nativeDelete` não aplica os filtros globais das relações dentro de um SQL cru.
+        await qb.applyJoinedFilters(em, scope.filters as FilterOptions | undefined);
 
         const { sql: rawSql, params } = qb.toRaw();
         const alias = em.getPlatform().quoteIdentifier("vsrepo_matched");
@@ -297,7 +304,11 @@ export class VSRepoMikroOrmAdapter<
      * O `ignoreCase` cita o alias da tabela, que um `UPDATE`/`DELETE` só tem quando o filtro precisa de um join: nesse
      * caso, o Mikro ORM põe a consulta em uma subquery. Sem o join, a coluna vai sem o alias.
      */
-    private parseBulkWithoutSubquery(where: VSRepoWhere<Entity>, em: Em): any {
+    private async parseBulkWithoutSubquery(
+        where: VSRepoWhere<Entity>,
+        em: Em,
+        scope: Record<string, unknown>,
+    ): Promise<any> {
         const options = this.whereParserOptions;
         let ignoreCase = false;
 
@@ -308,7 +319,10 @@ export class VSRepoMikroOrmAdapter<
 
         if (!ignoreCase) return mikroWhere;
 
-        const hasAlias = em.createQueryBuilder(this.entity).delete(mikroWhere).hasFlag(QueryFlag.DELETE_SUB_QUERY);
+        // Um filtro global da entidade também pode criar o join.
+        const probe = em.createQueryBuilder(this.entity).delete(mikroWhere);
+        await probe.applyFilters(scope.filters as FilterOptions | undefined);
+        const hasAlias = probe.hasFlag(QueryFlag.DELETE_SUB_QUERY);
 
         return parseMikroOrmWhere(where, this.entityMetadata, { ...options, rootAlias: hasAlias });
     }
@@ -360,7 +374,7 @@ export class VSRepoMikroOrmAdapter<
         if (managed && helper(managed).__initialized) {
             throw new VSRepoAdapterError(
                 `'${operation}' failed: an entity '${this.entityMetadata.className}' with ${this.pkName} ` +
-                    `'${typeof pk === "object" ? JSON.stringify(pk) : String(pk)}' ` +
+                    `'${typeof pk === "object" ? JSON.stringify(pk) : String(pk as string | number | bigint)}' ` +
                     `is already managed by this EntityManager, so a duplicate would be merged instead of inserted`,
                 AdapterErrorCode.UNIQUE_CONSTRAINT_VIOLATION,
                 null,
@@ -917,7 +931,7 @@ export class VSRepoMikroOrmAdapter<
         return await this.withErrorMapping("deleteMany", async () => {
             const em: Em = options?.db ?? this.em;
 
-            const mikroWhere = this.parseBulkWhere(where, em, pickScopeOptions(options?.adapterOptions));
+            const mikroWhere = await this.parseBulkWhere(where, em, pickScopeOptions(options?.adapterOptions));
 
             this.debug(() => ["Resolved args for deleteMany:", { where: mikroWhere }]);
 
@@ -1045,7 +1059,7 @@ export class VSRepoMikroOrmAdapter<
         return await this.withErrorMapping("updateMany", async () => {
             const em: Em = options?.db ?? this.em;
 
-            const mikroWhere = this.parseBulkWhere(where, em, pickScopeOptions(options?.adapterOptions));
+            const mikroWhere = await this.parseBulkWhere(where, em, pickScopeOptions(options?.adapterOptions));
             const data = this.resolveBulkData("updateMany", obj);
 
             this.debug(() => ["Resolved args for updateMany:", { where: mikroWhere }]);
@@ -1319,7 +1333,7 @@ export class VSRepoMikroOrmAdapter<
 
         return await this.withErrorMapping(methodName, async () => {
             const em: Em = options?.db ?? this.em;
-            const mikroWhere = this.parseBulkWhere(where, em, pickScopeOptions(options?.adapterOptions));
+            const mikroWhere = await this.parseBulkWhere(where, em, pickScopeOptions(options?.adapterOptions));
 
             this.debug(() => [`Resolved args for ${methodName}:`, { where: mikroWhere, field, operation, value }]);
 
