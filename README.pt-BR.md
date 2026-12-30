@@ -469,8 +469,8 @@ O adapter usa o `VSLogger` (do `vsrepo`) internamente. Defina o `logLevel` para 
 
 ## Requisitos
 
-- `vsrepo` ^3.0.0-dev.14
-- `@mikro-orm/sql` ^7.2.16 (e um driver, como o `@mikro-orm/postgresql`)
+- `vsrepo` ^3.0.0-dev.15
+- `@mikro-orm/sql` ^7.2.17 (e um driver, como o `@mikro-orm/postgresql`)
 - Node.js `>=22`
 - Um banco PostgreSQL, MySQL, MariaDB, SQLite, SQL Server ou Oracle
 

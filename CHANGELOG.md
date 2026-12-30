@@ -11,12 +11,16 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - The `customFn` returned by the merge helpers (`mergeCollection`, `concatCollection`, `replaceCollection`, `mergeReference`, `replaceReference` and `replaceScalarReference`) now accepts an `undefined` `target` in its type
+- `vsrepo` peer dependency updated to `^3.0.0-dev.15`
+- `@mikro-orm/sql` peer dependency updated to `^7.2.17`
 
 ## [Unreleased] (Português)
 
 ### Alterado
 
 - A `customFn` retornada pelos helpers de merge (`mergeCollection`, `concatCollection`, `replaceCollection`, `mergeReference`, `replaceReference` e `replaceScalarReference`) agora aceita `target` `undefined` no tipo
+- A peer dependency `vsrepo` foi atualizada para a `^3.0.0-dev.15`
+- A peer dependency `@mikro-orm/sql` foi atualizada para a `^7.2.17`
 
 ---
 
