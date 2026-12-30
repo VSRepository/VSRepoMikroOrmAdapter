@@ -1,4 +1,4 @@
-import { Collection, EntitySchema, type EventArgs, MikroORM, wrap } from "@mikro-orm/sqlite";
+import { Collection, EntitySchema, type EventArgs, LockMode, MikroORM, wrap } from "@mikro-orm/sqlite";
 import type { VSRepoRelationsOptions } from "vsrepo";
 import { VSRepoMikroOrmAdapter } from "./mikro-orm.adapter.js";
 
@@ -1126,6 +1126,277 @@ describe("hooks and the version column with select", () => {
 
                 await accountOrm.em.fork().nativeUpdate(Account, { id: mine.id }, { name: "Ana", score: 1 });
             }
+        });
+    });
+});
+
+describe("entities the user had loaded before a write with select", () => {
+    class Tag {
+        id!: number;
+        name!: string;
+    }
+
+    class Shelf {
+        id!: number;
+        name!: string;
+    }
+
+    class Book {
+        id!: number;
+        title!: string;
+        stock!: number;
+        notes?: string | null;
+        size?: { width: number; height: number } | null;
+        version!: number;
+        shelf?: Shelf | null;
+        tags = new Collection<Tag>(this);
+        chapters = new Collection<Chapter>(this);
+    }
+
+    class Chapter {
+        id!: number;
+        name!: string;
+        book?: Book | null;
+    }
+
+    const id = { type: "number", primary: true } as const;
+    const text = { type: "string" } as const;
+
+    class Size {
+        width!: number;
+        height!: number;
+    }
+
+    const entities = [
+        new EntitySchema<Tag>({ class: Tag, properties: { id, name: text } }),
+        new EntitySchema<Shelf>({ class: Shelf, properties: { id, name: text } }),
+        new EntitySchema<Size>({
+            class: Size,
+            embeddable: true,
+            properties: { width: { type: "number" }, height: { type: "number" } },
+        }),
+        new EntitySchema<Book>({
+            class: Book,
+            properties: {
+                id,
+                title: text,
+                stock: { type: "number" },
+                notes: { type: "string", nullable: true, lazy: true },
+                size: { kind: "embedded", entity: () => Size, nullable: true },
+                version: { type: "number", version: true },
+                shelf: { kind: "m:1", entity: () => Shelf, nullable: true },
+                tags: { kind: "m:n", entity: () => Tag, owner: true },
+                chapters: { kind: "1:m", entity: () => Chapter, mappedBy: "book" },
+            },
+        }),
+        new EntitySchema<Chapter>({
+            class: Chapter,
+            properties: { id, name: text, book: { kind: "m:1", entity: () => Book, nullable: true } },
+        }),
+    ];
+
+    const select = { select: { id: true } } as const;
+
+    let bookOrm: MikroORM;
+    let queries: string[];
+
+    beforeEach(async () => {
+        queries = [];
+        bookOrm = await MikroORM.init({
+            dbName: ":memory:",
+            entities,
+            debug: ["query"],
+            logger: message => queries.push(message),
+        });
+        await bookOrm.schema.create();
+
+        const em = bookOrm.em.fork();
+        await em.insertMany(Tag, [
+            { id: 1, name: "t1" },
+            { id: 2, name: "t2" },
+            { id: 3, name: "t3" },
+        ]);
+        await em.insertMany(Shelf, [
+            { id: 1, name: "s1" },
+            { id: 2, name: "s2" },
+        ]);
+        em.create(Book, {
+            id: 1,
+            title: "B1",
+            stock: 1,
+            notes: "n1",
+            size: { width: 1, height: 1 },
+            version: 1,
+            shelf: 1,
+            tags: [1, 2],
+        } as any);
+        em.create(Book, { id: 2, title: "B2", stock: 1, version: 1 } as any);
+        await em.flush();
+        await em.insertMany(Chapter, [{ id: 1, name: "c1", book: 1 }] as any);
+        queries.length = 0;
+    });
+
+    afterEach(async () => {
+        await bookOrm.close();
+    });
+
+    const setup = () => {
+        const em = bookOrm.em.fork();
+
+        return { em, repo: new VSRepoMikroOrmAdapter<Book>(em, { entity: Book }) };
+    };
+    const stored = async (bookId = 1) =>
+        await bookOrm.em.fork().findOneOrFail(Book, bookId, { populate: ["tags", "notes", "chapters"] as any });
+    const ids = (items: { id: number }[]) => items.map(item => item.id).sort((a, b) => a - b);
+
+    it.each([
+        ["update", (repo: any) => repo.update({ id: 1 }, { stock: 9 }, select)],
+        ["save", (repo: any) => repo.save({ id: 1, stock: 9 }, select)],
+        ["upsert", (repo: any) => repo.upsert({ id: 1 }, { title: "x", stock: 0 }, { stock: 9 }, select)],
+        ["incrementOne", (repo: any) => repo.incrementOne("stock", 8, { id: 1 }, select)],
+        ["updateManyReturning", (repo: any) => repo.updateManyReturning({ id: 1 }, { stock: 9 }, select)],
+        ["incrementManyReturning", (repo: any) => repo.incrementManyReturning("stock", 8, { id: 1 }, select)],
+    ])("should not lose the write of %s in the next flush", async (_, write) => {
+        const { em, repo } = setup();
+        const book = await em.findOneOrFail(Book, 1);
+
+        await write(repo);
+        expect(book.stock).toBe(9);
+
+        book.stock += 1;
+        await em.flush();
+
+        expect((await stored()).stock).toBe(10);
+    });
+
+    it("should write a value equal to the one loaded before", async () => {
+        const { repo } = setup();
+        await repo.findOne({ id: 1 });
+
+        await repo.update({ id: 1 }, { stock: 9 }, select);
+        await repo.save({ id: 1, stock: 1 });
+
+        expect((await stored()).stock).toBe(1);
+    });
+
+    it("should bring the foreign keys, embedded and lazy properties that were loaded", async () => {
+        const { em, repo } = setup();
+        const book = await em.findOneOrFail(Book, 1, { populate: ["notes", "shelf"] as any });
+
+        const data = { notes: "n9", shelf: 2, size: { width: 9, height: 9 } } as any;
+        await repo.update({ id: 1 }, data, select);
+
+        expect([book.notes, book.shelf?.id, book.size?.width, book.size?.height]).toEqual(["n9", 2, 9, 9]);
+
+        await repo.update({ id: 1 }, { notes: "n8" }, { relations: { tags: true } });
+        expect(book.notes).toBe("n8");
+    });
+
+    it("should not load what the user hadn't loaded", async () => {
+        const { em, repo } = setup();
+        const book = await em.findOneOrFail(Book, 1, { fields: ["title"] });
+
+        await repo.update({ id: 1 }, { stock: 9, title: "new" }, select);
+
+        expect((book as any).title).toBe("new");
+        expect((book as any).stock).toBeUndefined();
+        expect((book as any).notes).toBeUndefined();
+    });
+
+    it("should sync the entities loaded with different fields in updateManyReturning", async () => {
+        const { em, repo } = setup();
+        const first = await em.findOneOrFail(Book, 1);
+
+        queries.length = 0;
+
+        const [, second] = await repo.updateManyReturning({}, { stock: 9 }, select);
+
+        // PKs, UPDATE, os campos do carregado e a releitura
+        expect(queries.filter(query => /select|update/.test(query))).toHaveLength(4);
+
+        expect(first.stock).toBe(9);
+        expect((second as any).stock).toBeUndefined();
+    });
+
+    it("should sync a loaded collection", async () => {
+        const { em, repo } = setup();
+        const book = await em.findOneOrFail(Book, 1, { populate: ["tags"] });
+
+        await repo.update({ id: 1 }, { tags: [1, 3] } as any, select);
+        expect(ids(book.tags.getItems())).toEqual([1, 3]);
+        expect(book.tags.getItems().every(tag => typeof tag.name === "string")).toBe(true);
+
+        await repo.update({ id: 1 }, { tags: [3] } as any);
+        expect(ids((await stored()).tags.getItems())).toEqual([3]);
+    });
+
+    it("should sync the related entities changed by the write", async () => {
+        const { em, repo } = setup();
+        const chapter = await em.findOneOrFail(Chapter, 1);
+
+        await repo.update({ id: 1 }, { chapters: [{ id: 1, name: "c9" }] } as any, select);
+
+        expect(chapter.name).toBe("c9");
+    });
+
+    it("should not run more queries than a write with nothing loaded, when only the entity was loaded", async () => {
+        const count = async (load: boolean) => {
+            const { em, repo } = setup();
+            if (load) await em.findOneOrFail(Book, 1);
+            queries.length = 0;
+            await repo.update({ id: 1 }, { stock: load ? 5 : 6 }, select);
+
+            return queries.length;
+        };
+
+        expect(await count(true)).toBe(await count(false));
+    });
+
+    describe("lockVersion with pending changes", () => {
+        const lock = (lockVersion: number) =>
+            ({ adapterOptions: { lockMode: LockMode.OPTIMISTIC, lockVersion } }) as const;
+
+        const writes: [string, (repo: any, book: Book, options: any) => Promise<unknown>][] = [
+            ["save", (repo, book, options) => repo.save(book, options)],
+            ["update", (repo, _, options) => repo.update({ id: 1 }, { stock: 9 }, options)],
+            ["upsert", (repo, _, options) => repo.upsert({ id: 1 }, { title: "x" }, { stock: 9 }, options)],
+            ["incrementOne", (repo, _, options) => repo.incrementOne("stock", 8, { id: 1 }, options)],
+            ["delete", (repo, _, options) => repo.delete({ id: 1 }, options)],
+        ];
+
+        describe.each([undefined, select])("options %j", options => {
+            it.each(writes)("should accept in %s the version that was loaded", async (method, write) => {
+                const { repo } = setup();
+                const book = (await repo.findOne({ id: 1 }))!;
+                book.title = "edited";
+
+                await write(repo, book, { ...options, ...lock(book.version) });
+
+                if (method === "delete") expect(await repo.count({ id: 1 })).toBe(0);
+                else expect((await stored()).title).toBe("edited");
+            });
+
+            it.each(writes)("should keep refusing in %s a stale version", async (_, write) => {
+                const { repo } = setup();
+                const book = (await repo.findOne({ id: 1 }))!;
+                await bookOrm.em.fork().nativeUpdate(Book, { id: 1 }, { stock: 5, version: 2 });
+                book.title = "edited";
+
+                await expect(write(repo, book, { ...options, ...lock(1) })).rejects.toMatchObject({
+                    code: "TRANSACTION_CONFLICT",
+                });
+                expect((await stored()).title).toBe("B1");
+            });
+
+            it.each(writes)("should refuse in %s a version other than the loaded one", async (_, write) => {
+                const { repo } = setup();
+                const book = (await repo.findOne({ id: 1 }))!;
+                book.title = "edited";
+
+                await expect(write(repo, book, { ...options, ...lock(2) })).rejects.toMatchObject({
+                    code: "TRANSACTION_CONFLICT",
+                });
+            });
         });
     });
 });

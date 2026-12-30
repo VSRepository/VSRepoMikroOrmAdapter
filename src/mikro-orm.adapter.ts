@@ -26,6 +26,7 @@ import { resolveRelationsToPopulate } from "./utils/relations-to-populate.util.j
 import { resolveAssignableData } from "./utils/assignable-data.util.js";
 import { omitUndefined } from "./utils/omit-undefined.util.js";
 import { primaryKeyOf } from "./utils/primary-key.util.js";
+import { isStale, loadedEntity, loadedFields, staleCollections } from "./utils/loaded-state.util.js";
 import { describeEntityFields } from "./utils/entity-fields.util.js";
 import { parseMikroOrmPagination } from "./parsers/pagination.parser.js";
 import { MikroOrmReadOptions, ReadInput, resolveMikroOrmReadOptions } from "./resolvers/read-options.resolver.js";
@@ -37,6 +38,7 @@ import {
     resolveAdapterOptions,
 } from "./resolvers/adapter-options.resolver.js";
 import {
+    EntityKey,
     EntityMetadata,
     EntityName,
     EntityProperty,
@@ -56,6 +58,9 @@ import {
     SimpleMikroOrmMethodOptions,
 } from "./types/mikro-orm-method-options.type.js";
 import { MikroOrmTypes } from "./types/mikro-orm-types.type.js";
+
+/** Lock otimista de uma escrita: devolve a versão esperada para a entidade encontrada. Ver `prepareOptimistic`. */
+type PreparedOptimisticCheck = (entity: object) => OptimisticCheck;
 
 /**
  * @publicApi
@@ -411,7 +416,7 @@ export class VSRepoMikroOrmAdapter<
             /** Opções extras do `find` (`adapterOptions`: escopo e lock pessimista). */
             find?: Record<string, unknown>;
             /** Lock otimista: confere a versão da entidade lida. */
-            optimistic?: OptimisticCheck;
+            optimistic?: OptimisticCheck | PreparedOptimisticCheck;
         },
     ): Promise<Entity | null> {
         // A checagem de versão precisa da coluna de versão, mesmo que o `select` não a peça.
@@ -435,7 +440,9 @@ export class VSRepoMikroOrmAdapter<
         const [entity] = await em.find(this.entity, mikroWhere, findOptions);
 
         if (entity && options?.optimistic) {
-            await em.lock(entity, LockMode.OPTIMISTIC, options.optimistic);
+            const check = typeof options.optimistic === "function" ? options.optimistic(entity) : options.optimistic;
+
+            await em.lock(entity, LockMode.OPTIMISTIC, check);
         }
 
         return (entity as Entity | undefined) ?? null;
@@ -460,12 +467,161 @@ export class VSRepoMikroOrmAdapter<
         const fields =
             read.fields && version && !read.fields.includes(version) ? [...read.fields, version] : read.fields;
 
-        return (await tx.find(this.entity, pks as any, {
+        const loaded = await this.fieldsToReload(tx, pks, fields, scope);
+
+        return (await tx.find(this.entity, pks, {
             ...(read as any),
-            fields,
+            // Sem `fields`, só faltam as colunas lazy, que vão no `populate`.
+            ...(!fields && loaded.length > 0 && { populate: [...(read.populate ?? []), ...loaded] }),
+            fields: fields && [...new Set([...fields, ...loaded])],
             ...scope,
             refresh: true,
         })) as Entity[];
+    }
+
+    /**
+     * Os campos fora de `fields` que o usuário já tinha carregado nos registros de `pks`, para a releitura também os trazer. Sem eles, a
+     * instância ficaria com os valores antigos e a versão nova, e o próximo `flush` desfaria a escrita sem que o lock
+     * otimista percebesse.
+     *
+     * Se os registros têm campos diferentes carregados, cada grupo é relido aqui, e o resultado é vazio: a releitura
+     * conjunta traria para uns o que só os outros tinham.
+     */
+    private async fieldsToReload(
+        tx: Em,
+        pks: unknown[],
+        fields: string[] | undefined,
+        scope?: Record<string, unknown>,
+    ): Promise<string[]> {
+        const schema = typeof scope?.schema === "string" ? scope.schema : undefined;
+        const entities = pks.map(pk =>
+            loadedEntity(tx, this.entityMetadata, primaryKeyOf({ [this.pkName]: pk }, this.entityMetadata), schema),
+        );
+        const { properties } = this.entityMetadata;
+        const missingIn = (entity: object | undefined) =>
+            (entity ? loadedFields(entity) : []).filter(field =>
+                fields ? !fields.includes(field) : properties[field as EntityKey<Entity>]?.lazy,
+            );
+        const missing = entities.map(missingIn);
+
+        if (missing.every(names => names.join() === missing[0]!.join())) return missing[0] ?? [];
+
+        await this.reload(
+            tx,
+            entities.filter((entity, i) => entity !== undefined && missing[i]!.length > 0) as object[],
+            scope,
+        );
+
+        return [];
+    }
+
+    /** Relê os campos carregados de `entities`, com uma consulta por grupo de mesma classe, schema e campos. */
+    private async reload(tx: Em, entities: object[], scope?: Record<string, unknown>): Promise<void> {
+        const groups = Map.groupBy(entities, entity => {
+            const { __meta: meta, __schema: schema } = helper(entity);
+
+            return JSON.stringify([meta.uniqueName, schema, loadedFields(entity)]);
+        });
+
+        for (const group of groups.values()) {
+            const { __meta: meta, __schema: schema } = helper(group[0]!);
+
+            await tx.find(meta.class, group.map(entity => helper(entity).getPrimaryKey()) as any, {
+                fields: loadedFields(group[0]!) as any,
+                logging: scope?.logging as any,
+                schema,
+                // O registro já está carregado: um filtro só o deixaria desatualizado.
+                filters: false,
+                refresh: true,
+            });
+        }
+    }
+
+    /**
+     * Atualiza em `tx` o que a escrita no `fork` mudou e o usuário já tinha carregado: as entidades relacionadas e as
+     * coleções. Os campos de `written` ficam para a releitura do `readByPks`.
+     */
+    private async syncFromFork(
+        tx: Em,
+        fork: Em,
+        written: Entity,
+        read: MikroOrmReadOptions,
+        scope?: Record<string, unknown>,
+    ): Promise<void> {
+        const stale: object[] = [];
+        const collections: [entity: object, names: string[]][] = [];
+
+        for (const theirs of fork.getUnitOfWork(false).getIdentityMap() as Iterable<object>) {
+            const { __meta: meta, __schema: schema } = helper(theirs);
+            const mine = loadedEntity(tx, meta, helper(theirs).getPrimaryKeys(), schema);
+
+            if (!mine) continue;
+
+            const isRoot = theirs === written;
+
+            if (!isRoot && isStale(tx, mine, theirs)) stale.push(mine);
+
+            // As que o `relations` pede já são recarregadas pela releitura.
+            const names = staleCollections(mine, theirs).filter(
+                name => !isRoot || !(read.populate as string[] | undefined)?.includes(name),
+            );
+
+            if (names.length > 0) collections.push([mine, names]);
+        }
+
+        await this.reload(tx, stale, scope);
+
+        for (const [entity, names] of collections) {
+            await tx.populate(entity, names as any, { ...scope, refresh: true } as any);
+        }
+    }
+
+    /**
+     * Prepara o lock otimista de uma escrita, gravando antes o que o usuário deixou pendente. Uma alteração dele na própria
+     * entidade avança a versão, então a pedida é comparada com a que ele tinha carregado (e que o `UPDATE` do `flush`
+     * conferiu), e não com a que esse `flush` gerou.
+     */
+    private async prepareOptimistic(
+        tx: Em,
+        optimistic: OptimisticCheck | undefined,
+    ): Promise<PreparedOptimisticCheck | undefined> {
+        const version = this.entityMetadata.versionProperty as string | undefined;
+
+        if (!optimistic) return undefined;
+        if (!version || optimistic.lockVersion === undefined) return () => optimistic;
+
+        const versionOf = (entity: object) => (entity as Record<string, number | Date | undefined>)[version];
+        const before = new Map<object, number | Date | undefined>();
+
+        for (const entity of tx.getUnitOfWork(false).getIdentityMap() as Iterable<object>) {
+            const wrapped = helper(entity);
+
+            if (wrapped.__initialized && wrapped.__meta.root === this.entityMetadata.root) {
+                before.set(entity, versionOf(entity));
+            }
+        }
+
+        await tx.flush();
+
+        const flushed = new Map<object, OptimisticCheck>();
+
+        for (const [entity, previous] of before) {
+            const current = versionOf(entity);
+
+            if (Number(current) === Number(previous)) continue;
+
+            const wasLoaded = Number(previous) === Number(optimistic.lockVersion);
+
+            // A versão anterior nunca bate com a atual, então recusa a pedida mesmo que ela seja igual à nova.
+            flushed.set(entity, { lockVersion: wasLoaded ? current : previous });
+        }
+
+        return entity => {
+            const { __schema: schema } = helper(entity);
+            const mine = loadedEntity(tx, this.entityMetadata, helper(entity).getPrimaryKeys(), schema);
+
+            return (mine && flushed.get(mine)) ?? optimistic;
+        };
     }
 
     private async readOneByPk(
@@ -540,7 +696,10 @@ export class VSRepoMikroOrmAdapter<
         // persistiu). Persistir antes faz o fork partir do mesmo estado e evita o conflito de versão no `flush` final.
         await tx.flush();
 
-        const written = await write(tx.fork({ keepTransactionContext: true }));
+        const fork = tx.fork({ keepTransactionContext: true }) as Em;
+        const written = await write(fork);
+
+        await this.syncFromFork(tx, fork, written, read, scope);
 
         return await this.readOneByPk(tx, this.pkOf(written), read, scope);
     }
@@ -731,8 +890,10 @@ export class VSRepoMikroOrmAdapter<
         const data = obj as any;
         const pk = primaryKeyOf(data, this.entityMetadata);
 
-        return await this.runTransactional(em, async parent =>
-            this.writeThenRead(
+        return await this.runTransactional(em, async parent => {
+            const optimistic = await this.prepareOptimistic(parent, resolved.optimistic);
+
+            return await this.writeThenRead(
                 parent,
                 read,
                 async tx => {
@@ -744,9 +905,7 @@ export class VSRepoMikroOrmAdapter<
                     let entity;
 
                     if (existing) {
-                        if (resolved.optimistic) {
-                            await tx.lock(existing, LockMode.OPTIMISTIC, resolved.optimistic);
-                        }
+                        if (optimistic) await tx.lock(existing, LockMode.OPTIMISTIC, optimistic(existing));
 
                         await this.assignExisting(tx, existing, data, scope);
 
@@ -760,8 +919,8 @@ export class VSRepoMikroOrmAdapter<
                     return entity;
                 },
                 scope,
-            ),
-        );
+            );
+        });
     }
 
     async saveMany(objs: DeepPartial<Entity>[], options?: SimpleMikroOrmMethodOptions<Entity>): Promise<Entity[]> {
@@ -912,7 +1071,7 @@ export class VSRepoMikroOrmAdapter<
                     operation: "delete",
                     read,
                     find,
-                    optimistic,
+                    optimistic: await this.prepareOptimistic(tx, optimistic),
                 });
 
                 if (!entity) {
@@ -1003,14 +1162,16 @@ export class VSRepoMikroOrmAdapter<
             const { find, optimistic } = resolveAdapterOptions(options?.adapterOptions, "write");
             const scope = pickScopeOptions(options?.adapterOptions);
 
-            return await this.runTransactional(options?.db, async parent =>
-                this.writeThenRead(
+            return await this.runTransactional(options?.db, async parent => {
+                const check = await this.prepareOptimistic(parent, optimistic);
+
+                return await this.writeThenRead(
                     parent,
                     read,
                     async tx => {
                         this.debug(() => ["Resolved args for update:", { read, where: mikroWhere }]);
 
-                        const entity = await this.findFirst(tx, mikroWhere, { find, optimistic });
+                        const entity = await this.findFirst(tx, mikroWhere, { find, optimistic: check });
 
                         if (!entity) {
                             throw this.notFound();
@@ -1023,8 +1184,8 @@ export class VSRepoMikroOrmAdapter<
                         return entity;
                     },
                     scope,
-                ),
-            );
+                );
+            });
         });
     }
 
@@ -1197,14 +1358,16 @@ export class VSRepoMikroOrmAdapter<
             const { find, optimistic } = resolveAdapterOptions(options?.adapterOptions, "write");
             const scope = pickScopeOptions(options?.adapterOptions);
 
-            return await this.runTransactional(options?.db, async parent =>
-                this.writeThenRead(
+            return await this.runTransactional(options?.db, async parent => {
+                const check = await this.prepareOptimistic(parent, optimistic);
+
+                return await this.writeThenRead(
                     parent,
                     read,
                     async tx => {
                         this.debug(() => ["Resolved args for upsert:", { read, where: mikroWhere }]);
 
-                        const existing = await this.findFirst(tx, mikroWhere, { find, optimistic });
+                        const existing = await this.findFirst(tx, mikroWhere, { find, optimistic: check });
 
                         if (existing) {
                             await this.assignExisting(tx, existing, update, scope);
@@ -1219,8 +1382,8 @@ export class VSRepoMikroOrmAdapter<
                         return entity;
                     },
                     scope,
-                ),
-            );
+                );
+            });
         });
     }
 
@@ -1246,8 +1409,10 @@ export class VSRepoMikroOrmAdapter<
             const { find, optimistic } = resolveAdapterOptions(options?.adapterOptions, "write");
             const scope = pickScopeOptions(options?.adapterOptions);
 
-            return await this.runTransactional(options?.db, async parent =>
-                this.writeThenRead(
+            return await this.runTransactional(options?.db, async parent => {
+                const check = await this.prepareOptimistic(parent, optimistic);
+
+                return await this.writeThenRead(
                     parent,
                     read,
                     async tx => {
@@ -1266,7 +1431,7 @@ export class VSRepoMikroOrmAdapter<
                         // nele seria descartada em silêncio.
                         await tx.flush();
 
-                        const entity = await this.findFirst(tx, mikroWhere, { find, optimistic });
+                        const entity = await this.findFirst(tx, mikroWhere, { find, optimistic: check });
 
                         if (!entity) {
                             throw this.notFound();
@@ -1279,8 +1444,8 @@ export class VSRepoMikroOrmAdapter<
                         return entity;
                     },
                     scope,
-                ),
-            );
+                );
+            });
         });
     }
 
