@@ -26,6 +26,7 @@ import { resolveRelationsToPopulate } from "./utils/relations-to-populate.util.j
 import { resolveAssignableData } from "./utils/assignable-data.util.js";
 import { omitUndefined } from "./utils/omit-undefined.util.js";
 import { primaryKeyOf } from "./utils/primary-key.util.js";
+import { relationsFilter } from "./utils/relations-filter.util.js";
 import { isStale, loadedEntity, loadedFields, staleCollections } from "./utils/loaded-state.util.js";
 import { describeEntityFields } from "./utils/entity-fields.util.js";
 import { parseMikroOrmPagination } from "./parsers/pagination.parser.js";
@@ -38,12 +39,14 @@ import {
     resolveAdapterOptions,
 } from "./resolvers/adapter-options.resolver.js";
 import {
+    Collection,
     EntityKey,
     EntityMetadata,
     EntityName,
     EntityProperty,
     FilterOptions,
     helper,
+    LoadStrategy,
     LockMode,
     QueryFlag,
     raw,
@@ -469,13 +472,27 @@ export class VSRepoMikroOrmAdapter<
 
         const loaded = await this.fieldsToReload(tx, pks, fields, scope);
 
-        return (await tx.find(this.entity, pks, {
+        const options = {
             ...(read as any),
             // Sem `fields`, só faltam as colunas lazy, que vão no `populate`.
             ...(!fields && loaded.length > 0 && { populate: [...(read.populate ?? []), ...loaded] }),
             fields: fields && [...new Set([...fields, ...loaded])],
             ...scope,
             refresh: true,
+        };
+        const found = await tx.find(this.entity, pks, options);
+
+        if (found.length === pks.length || scope?.filters === false) return found as Entity[];
+
+        // A escrita pode ter feito o registro cair num filtro global (ex: soft delete), e ele precisa voltar assim mesmo.
+        // Os filtros das relations vão no `populateFilter`: aplicados pelo Mikro ORM, eles juntariam o próprio registro
+        // na carga dos filhos e esvaziariam a coleção.
+        const populateFilter = await relationsFilter(tx, this.entityMetadata, read, scope?.filters as FilterOptions);
+
+        return (await tx.find(this.entity, pks, {
+            ...options,
+            ...(populateFilter && { populateFilter, strategy: LoadStrategy.SELECT_IN }),
+            filters: false,
         })) as Entity[];
     }
 
@@ -549,7 +566,7 @@ export class VSRepoMikroOrmAdapter<
         scope?: Record<string, unknown>,
     ): Promise<void> {
         const stale: object[] = [];
-        const collections: [entity: object, names: string[]][] = [];
+        const collections: [mine: object, theirs: object, names: string[]][] = [];
 
         for (const theirs of fork.getUnitOfWork(false).getIdentityMap() as Iterable<object>) {
             const { __meta: meta, __schema: schema } = helper(theirs);
@@ -566,13 +583,30 @@ export class VSRepoMikroOrmAdapter<
                 name => !isRoot || !(read.populate as string[] | undefined)?.includes(name),
             );
 
-            if (names.length > 0) collections.push([mine, names]);
+            if (names.length > 0) collections.push([mine, theirs, names]);
         }
 
         await this.reload(tx, stale, scope);
 
-        for (const [entity, names] of collections) {
-            await tx.populate(entity, names as any, { ...scope, refresh: true } as any);
+        for (const [mine, theirs, names] of collections) {
+            const sizeOf = (entity: object, name: string) =>
+                (entity as Record<string, Collection<object>>)[name]!.getItems(false).length;
+
+            await tx.populate(mine, names as any, { ...scope, refresh: true } as any);
+
+            // Vazia só aqui, a coleção pode ser de um registro que a escrita fez cair num filtro (ver `readByPks`).
+            const populate = names.filter(name => sizeOf(mine, name) === 0 && sizeOf(theirs, name) > 0);
+
+            if (populate.length === 0 || scope?.filters === false) continue;
+
+            const { __meta: meta } = helper(mine);
+            const populateFilter = await relationsFilter(tx, meta, { populate }, scope?.filters as FilterOptions);
+
+            await tx.populate(
+                mine,
+                populate as any,
+                { ...scope, populateFilter, filters: false, refresh: true } as any,
+            );
         }
     }
 
@@ -1055,7 +1089,7 @@ export class VSRepoMikroOrmAdapter<
                     },
                 ]);
 
-                return read ? await this.readByPks(tx, pks, read, scope) : await tx.find(this.entity, pks, scope);
+                return await this.readByPks(tx, pks, read ?? {}, scope);
             });
         });
     }
@@ -1313,9 +1347,7 @@ export class VSRepoMikroOrmAdapter<
 
                 await tx.nativeUpdate(this.entity, pks, update as any, scope);
 
-                return read
-                    ? await this.readByPks(tx, pks, read, scope)
-                    : await tx.find(this.entity, pks, { ...scope, refresh: true });
+                return await this.readByPks(tx, pks, read ?? {}, scope);
             });
         });
     }

@@ -1401,6 +1401,248 @@ describe("entities the user had loaded before a write with select", () => {
     });
 });
 
+describe("written records that a global filter hides", () => {
+    class Owner {
+        id!: number;
+        name!: string;
+        deleted!: boolean;
+    }
+
+    class Doc {
+        id!: number;
+        title!: string;
+        deleted!: boolean;
+        size?: number | null;
+        notes?: string | null;
+        owner?: Owner | null;
+        pages = new Collection<Page>(this);
+    }
+
+    class Page {
+        id!: number;
+        text!: string;
+        deleted!: boolean;
+        doc?: Doc | null;
+    }
+
+    const id = { type: "number", primary: true } as const;
+    const text = { type: "string" } as const;
+    const deleted = { type: "boolean", default: false } as const;
+    const filters = { alive: { name: "alive", cond: { deleted: false }, default: true } };
+
+    const entities = [
+        new EntitySchema<Owner>({ class: Owner, filters, properties: { id, name: text, deleted } }),
+        new EntitySchema<Doc>({
+            class: Doc,
+            filters,
+            properties: {
+                id,
+                title: text,
+                deleted,
+                size: { type: "number", nullable: true },
+                notes: { type: "string", nullable: true, lazy: true },
+                owner: { kind: "m:1", entity: () => Owner, nullable: true },
+                pages: { kind: "1:m", entity: () => Page, mappedBy: "doc" },
+            },
+        }),
+        new EntitySchema<Page>({
+            class: Page,
+            filters,
+            properties: { id, text, deleted, doc: { kind: "m:1", entity: () => Doc, nullable: true } },
+        }),
+    ];
+
+    let docOrm: MikroORM;
+    let queries: string[];
+
+    const docRepo = (em = docOrm.em.fork()) => new VSRepoMikroOrmAdapter<Doc>(em, { entity: Doc });
+    const deletedIds = async () =>
+        (await docOrm.em.fork().find(Doc, { deleted: true }, { filters: false, orderBy: { id: "asc" } })).map(
+            doc => doc.id,
+        );
+
+    beforeEach(async () => {
+        queries = [];
+        docOrm = await MikroORM.init({
+            dbName: ":memory:",
+            entities,
+            debug: ["query"],
+            logger: message => queries.push(message),
+        });
+        await docOrm.schema.create();
+
+        const em = docOrm.em.fork();
+        await em.insertMany(Owner, [{ id: 1, name: "o1" }] as any);
+        await em.insertMany(Doc, [
+            { id: 1, title: "a", size: 1, notes: "n1", owner: 1 },
+            { id: 2, title: "b", size: 1, owner: 1 },
+        ] as any);
+        await em.insertMany(Page, [
+            { id: 1, text: "p1", doc: 1 },
+            { id: 2, text: "p2", doc: 1 },
+            { id: 3, text: "p3", deleted: true, doc: 1 },
+        ] as any);
+    });
+
+    afterEach(async () => {
+        await docOrm.close();
+    });
+
+    it.each([
+        ["update", (repo: any, options: any) => repo.update({ id: 1 }, { deleted: true }, options), 1],
+        ["save", (repo: any, options: any) => repo.save({ id: 1, deleted: true }, options), 1],
+        ["upsert", (repo: any, options: any) => repo.upsert({ id: 1 }, { title: "x" }, { deleted: true }, options), 1],
+        ["create", (repo: any, options: any) => repo.create({ id: 3, title: "c", deleted: true }, options), 3],
+    ])("should write and return the record of %s", async (_, write, docId) => {
+        const result = await write(docRepo(), { select: { title: true, deleted: true } });
+
+        expect(keysOf(result)).toEqual(["deleted", "id", "title"]);
+        expect([result.id, result.deleted]).toEqual([docId, true]);
+        expect(await deletedIds()).toEqual([docId]);
+    });
+
+    it.each([undefined, { select: { title: true } }, { relations: { pages: true } }])(
+        "should return every written record of the *ManyReturning methods with %j",
+        async (options: any) => {
+            const created = [
+                { id: 3, title: "c", deleted: true },
+                { id: 4, title: "d", deleted: false },
+            ];
+            const ids = (docs: Doc[]) => docs.map(doc => doc.id);
+
+            expect(ids(await docRepo().createManyReturning(created, options))).toEqual([3, 4]);
+            expect(ids(await docRepo().updateManyReturning({}, { deleted: true }, options))).toEqual([1, 2, 4]);
+            expect(await deletedIds()).toEqual([1, 2, 3, 4]);
+        },
+    );
+
+    it("should keep applying the filters to the relations", async () => {
+        const { pages, owner } = await docRepo().update(
+            { id: 1 },
+            { deleted: true },
+            { relations: { pages: true, owner: true } },
+        );
+
+        expect(pages.getItems().map(page => page.id)).toEqual([1, 2]);
+        expect(owner!.name).toBe("o1");
+    });
+
+    it("should load the nested relations as it does for a visible record", async () => {
+        const em = docOrm.em.fork();
+        await em.insertMany(Owner, [{ id: 2, name: "o2", deleted: true }] as any);
+        await em.insertMany(Doc, [{ id: 3, title: "c", owner: 2 }] as any);
+
+        const options = { relations: { pages: { doc: true }, owner: true } } as any;
+        const read = async (docId: number, data: object) => {
+            const { pages, owner } = await docRepo().update({ id: docId }, data, options);
+
+            return [pages.getItems().map(page => page.id), owner?.name];
+        };
+
+        for (const docId of [1, 2, 3]) {
+            expect(await read(docId, { deleted: true })).toEqual(
+                await (async () => {
+                    await docOrm.em.fork().nativeUpdate(Doc, { id: docId }, { deleted: false }, { filters: false });
+
+                    return read(docId, { title: "z" });
+                })(),
+            );
+        }
+    });
+
+    it("should respect the filters option of the call", async () => {
+        const { pages } = await docRepo().update({ id: 1 }, { deleted: true }, {
+            relations: { pages: true },
+            adapterOptions: { filters: { alive: false } },
+        } as any);
+
+        expect(pages.getItems().map(page => page.id)).toEqual([1, 2, 3]);
+    });
+
+    it("should keep select and relationsOptions on the relations", async () => {
+        const doc = await docRepo().update(
+            { id: 1 },
+            { deleted: true },
+            {
+                select: { title: true, owner: { name: true }, pages: { text: true } },
+                relationsOptions: { pages: { order: { text: "desc" }, where: { text: { not: "zzz" } } } },
+            },
+        );
+        const paginated = await docRepo().update(
+            { id: 2 },
+            { deleted: true },
+            {
+                relations: { pages: true },
+                relationsOptions: { pages: { order: { text: "desc" }, pagination: { limit: 1 } } },
+            },
+        );
+
+        expect(keysOf(doc)).toEqual(["id", "owner", "pages", "title"]);
+        expect(keysOf(doc.owner!)).toEqual(["id", "name"]);
+        expect(doc.pages.getItems().map(page => page.text)).toEqual(["p2", "p1"]);
+        expect(paginated.pages.getItems()).toEqual([]);
+    });
+
+    it("should paginate the relations", async () => {
+        const { pages } = await docRepo().update(
+            { id: 1 },
+            { deleted: true },
+            {
+                relations: { pages: true },
+                relationsOptions: { pages: { order: { text: "desc" }, pagination: { limit: 1 } } },
+            },
+        );
+
+        expect(pages.getItems().map(page => page.text)).toEqual(["p2"]);
+    });
+
+    it("should sync what the user had loaded", async () => {
+        const em = docOrm.em.fork();
+        const doc = await em.findOneOrFail(Doc, 1, { populate: ["notes"] as any });
+
+        await docRepo(em).update({ id: 1 }, { deleted: true, size: 9, notes: "n9" }, { select: { id: true } });
+        expect([doc.deleted, doc.size, doc.notes]).toEqual([true, 9, "n9"]);
+    });
+
+    it("should sync the loaded collections of a hidden record", async () => {
+        const em = docOrm.em.fork();
+        const doc = await em.findOneOrFail(Doc, 1, { populate: ["pages"] as any });
+        const data = { deleted: true, pages: [{ id: 1 }] } as any;
+
+        await docRepo(em).update({ id: 1 }, data, { select: { id: true } });
+        expect(doc.pages.getItems().map(page => page.id)).toEqual([1]);
+    });
+
+    it.each([{ relations: { pages: true } }, { select: { id: true } }])(
+        "should keep the loaded collections editable with %j",
+        async (options: any) => {
+            const em = docOrm.em.fork();
+            const doc = await em.findOneOrFail(Doc, 1, { populate: ["pages"] as any });
+
+            await docRepo(em).update({ id: 1 }, { deleted: true, pages: [{ id: 1 }] } as any, options);
+            doc.pages.add(em.create(Page, { id: 9, text: "p9", deleted: false } as any));
+            await em.flush();
+
+            expect(await docOrm.em.fork().count(Page, { doc: 1 }, { filters: false })).toBeGreaterThan(1);
+        },
+    );
+
+    it("should not run more queries when no filter hides the record", async () => {
+        queries.length = 0;
+        await docRepo().update({ id: 1 }, { size: 5 }, { select: { id: true } });
+
+        expect(queries.filter(query => /select|update/.test(query))).toHaveLength(3);
+    });
+
+    it("should keep throwing NOT_FOUND for a record hidden before the write", async () => {
+        await docRepo().update({ id: 1 }, { deleted: true });
+
+        await expect(docRepo().update({ id: 1 }, { size: 2 }, { select: { id: true } })).rejects.toMatchObject({
+            code: "NOT_FOUND",
+        });
+    });
+});
+
 describe("optional to-one relations", () => {
     const byTitle = { title: "asc" } as const;
 
