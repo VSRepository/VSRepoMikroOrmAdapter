@@ -1,4 +1,4 @@
-import { EntityMetadata, LoadStrategy, ReferenceKind } from "@mikro-orm/sql";
+import { EntityMetadata, ReferenceKind } from "@mikro-orm/sql";
 import { resolveMikroOrmReadOptions } from "./read-options.resolver.js";
 
 interface Post {
@@ -64,35 +64,9 @@ describe("resolveMikroOrmReadOptions", () => {
             }),
         ).toEqual({
             populate: ["posts"],
-            populateFilter: { posts: { published: true } },
-            populateOrderBy: { posts: { title: "asc" } },
-            populateHints: { posts: { limit: 1 } },
-            strategy: LoadStrategy.SELECT_IN,
+            relationLoads: [
+                { path: "posts", where: { published: true }, orderBy: [{ title: "asc" }], limit: 1, relations: [] },
+            ],
         });
-    });
-
-    it("should use the select-in strategy when a relation has a filter", () => {
-        const plain = resolve({
-            relations: { posts: true },
-            relationsOptions: { posts: { where: { published: true } } },
-        });
-        const ignoreCase = resolve({
-            relations: { posts: true },
-            relationsOptions: { posts: { where: { title: { contains: "a", ignoreCase: true } } } },
-        });
-
-        expect(plain?.strategy).toBe(LoadStrategy.SELECT_IN);
-        expect(ignoreCase?.strategy).toBe(LoadStrategy.SELECT_IN);
-    });
-
-    it("should not set a strategy without a filter", () => {
-        expect(resolve({ relations: { posts: true } })?.strategy).toBeUndefined();
-        expect(
-            resolve({
-                relations: { posts: true },
-                relationsOptions: { posts: { order: { title: "asc" }, pagination: { limit: 1 } } },
-            })?.strategy,
-        ).toBeUndefined();
-        expect(resolve({ select: { name: true, posts: { title: true } } })?.strategy).toBeUndefined();
     });
 });

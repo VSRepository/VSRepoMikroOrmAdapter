@@ -46,6 +46,10 @@ All notable changes to this project will be documented in this file.
 - The given `db` is now enough for `ignoreCase`, the aggregations and the numeric methods when the adapter was created with the global `EntityManager`. They failed with Mikro ORM's global context error
 - On Oracle, `createMany` and `createManyReturning` no longer **lose the columns of an embedded property** that only some of the rows have. An embedded property stored as JSON that is missing in a row is now written as `null`; the adapter used to write an invalid object in it, or to fail if it was an array
 - `adapterOptions.logging` now reaches the write queries of `create`, `save`, `update`, `upsert`, `delete`, `deleteManyReturning` and the numeric `*One` methods. Only their reads received it
+- The `where` of `relationsOptions` is no longer **silently ignored** when it filters by another relation (`_some`, `_every`, `_none`), nor in a many-to-many or inverse one-to-one relation with `ignoreCase`, `_with` or an empty `OR`
+- The `where` of `relationsOptions` no longer removes or reorders the parent records that are also filtered or ordered by the same relation
+- The `pagination` of `relationsOptions` no longer returns fewer records when a nested relation has `order` or `where`, nor limits a nested many-to-many relation
+- The `order` of `relationsOptions` now keeps the priority of a list that repeats a relation, and ordering a nested relation no longer changes the order of its parent
 
 ## [Unreleased] (Português)
 
@@ -87,6 +91,10 @@ All notable changes to this project will be documented in this file.
 - O `db` informado agora basta para `ignoreCase`, as agregações e os métodos numéricos quando o adapter foi criado com o `EntityManager` global. Eles falhavam com o erro de contexto global do Mikro ORM
 - No Oracle, `createMany` e `createManyReturning` não **perdem mais as colunas de uma propriedade embutida** que só algumas linhas têm. Uma propriedade embutida guardada como JSON que falte em uma linha agora é gravada como `null`; antes o adapter gravava um objeto inválido nela, ou falhava se fosse um array
 - `adapterOptions.logging` agora chega às queries de escrita de `create`, `save`, `update`, `upsert`, `delete`, `deleteManyReturning` e dos métodos numéricos `*One`. Só as leituras deles o recebiam
+- O `where` do `relationsOptions` não é mais **ignorado em silêncio** quando filtra por outra relação (`_some`, `_every`, `_none`), nem em uma relação m:n ou 1:1 inversa com `ignoreCase`, `_with` ou um `OR` vazio
+- O `where` do `relationsOptions` não elimina nem reordena mais os registros pais que também são filtrados ou ordenados pela mesma relação
+- O `pagination` do `relationsOptions` não devolve mais registros a menos quando uma relação aninhada tem `order` ou `where`, nem limita uma relação m:n aninhada
+- O `order` do `relationsOptions` agora mantém a prioridade de uma lista que repete uma relação, e ordenar uma relação aninhada não muda mais a ordem da relação pai
 
 ---
 

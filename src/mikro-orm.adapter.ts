@@ -20,6 +20,7 @@ import { MikroOrmProvider } from "./types/mikro-orm-provider.type.js";
 import { resolveProvider } from "./resolvers/resolve-provider.resolver.js";
 import { openTransaction, runMikroOrmTransaction } from "./utils/run-transaction.util.js";
 import { definedKeys, fillInsertRows, isInlineEmbedded } from "./utils/fill-insert-rows.util.js";
+import { findWithRelations, loadRelations } from "./utils/load-relations.util.js";
 import { withLoggerContext } from "./utils/with-logger-context.util.js";
 import { mapMikroOrmError } from "./resolvers/map-mikro-orm-error.resolver.js";
 import { parseMikroOrmWhere, usesIgnoreCaseOrToMany, WhereParserOptions } from "./parsers/where.parser.js";
@@ -28,7 +29,7 @@ import { resolveRelationsToPopulate } from "./utils/relations-to-populate.util.j
 import { resolveAssignableData } from "./utils/assignable-data.util.js";
 import { omitUndefined } from "./utils/omit-undefined.util.js";
 import { primaryKeyOf } from "./utils/primary-key.util.js";
-import { relationsFilter } from "./utils/relations-filter.util.js";
+import { relationsWithGlobalFilters } from "./utils/relations-with-global-filters.util.js";
 import { isStale, loadedEntity, loadedFields, staleCollections } from "./utils/loaded-state.util.js";
 import { describeEntityFields } from "./utils/entity-fields.util.js";
 import { parseMikroOrmPagination } from "./parsers/pagination.parser.js";
@@ -50,7 +51,6 @@ import {
     FilterOptions,
     helper,
     isRaw,
-    LoadStrategy,
     LockMode,
     LoggingOptions,
     QueryFlag,
@@ -336,7 +336,7 @@ export class VSRepoMikroOrmAdapter<
 
     /**
      * Converte o `select`, o `relations` e o `relationsOptions` nas opções de leitura do Mikro ORM (`fields`,
-     * `populate`, `populateFilter`, ...). Devolve `undefined` quando não há nada a carregar.
+     * `populate`, ...). Devolve `undefined` quando não há nada a carregar.
      */
     private resolveRead(options: ReadInput<Entity> | undefined): MikroOrmReadOptions | undefined {
         return resolveMikroOrmReadOptions(options, this.entityMetadata, this.whereParserOptions);
@@ -439,7 +439,7 @@ export class VSRepoMikroOrmAdapter<
             this.debug(() => [`Resolved find args for ${options.operation}:`, { where: mikroWhere, ...findOptions }]);
         }
 
-        const [entity] = await em.find(this.entity, mikroWhere, findOptions);
+        const [entity] = await findWithRelations<Entity>(em, this.entity, mikroWhere, findOptions);
 
         if (entity && options?.optimistic) {
             const check = typeof options.optimistic === "function" ? options.optimistic(entity) : options.optimistic;
@@ -479,20 +479,21 @@ export class VSRepoMikroOrmAdapter<
             ...scope,
             refresh: true,
         };
-        const found = await tx.find(this.entity, pks, options);
+        const found = await findWithRelations<Entity>(tx, this.entity, pks, options);
 
-        if (found.length === pks.length || scope?.filters === false) return found as Entity[];
+        if (found.length === pks.length || scope?.filters === false) return found;
 
         // A escrita pode ter feito o registro cair num filtro global (ex: soft delete), e ele precisa voltar assim mesmo.
-        // Os filtros das relations vão no `populateFilter`: aplicados pelo Mikro ORM, eles juntariam o próprio registro
+        // Os filtros das relations vão no filtro de cada uma: aplicados pelo Mikro ORM, eles juntariam o próprio registro
         // na carga dos filhos e esvaziariam a coleção.
-        const populateFilter = await relationsFilter(tx, this.entityMetadata, read, scope?.filters as FilterOptions);
+        const relationLoads = await relationsWithGlobalFilters(
+            tx,
+            this.entityMetadata,
+            read,
+            scope?.filters as FilterOptions,
+        );
 
-        return (await tx.find(this.entity, pks, {
-            ...options,
-            ...(populateFilter && { populateFilter, strategy: LoadStrategy.SELECT_IN }),
-            filters: false,
-        })) as Entity[];
+        return await findWithRelations<Entity>(tx, this.entity, pks, { ...options, relationLoads, filters: false });
     }
 
     /**
@@ -599,13 +600,14 @@ export class VSRepoMikroOrmAdapter<
             if (populate.length === 0 || scope?.filters === false) continue;
 
             const { __meta: meta } = helper(mine);
-            const populateFilter = await relationsFilter(tx, meta, { populate }, scope?.filters as FilterOptions);
-
-            await tx.populate(
-                mine,
-                populate as any,
-                { ...scope, populateFilter, filters: false, refresh: true } as any,
+            const relationLoads = await relationsWithGlobalFilters(
+                tx,
+                meta,
+                { populate },
+                scope?.filters as FilterOptions,
             );
+
+            await loadRelations(tx, meta, [mine], { ...scope, populate, relationLoads, filters: false, refresh: true });
         }
     }
 
@@ -835,7 +837,7 @@ export class VSRepoMikroOrmAdapter<
 
             this.debug(() => ["Resolved find args for findMany:", { where: mikroWhere, ...findOptions }]);
 
-            return await em.find(this.entity, mikroWhere, findOptions);
+            return await findWithRelations<Entity>(em, this.entity, mikroWhere, findOptions);
         });
     }
 
@@ -1183,10 +1185,10 @@ export class VSRepoMikroOrmAdapter<
                     },
                 ]);
 
-                const entities = await tx.find(this.entity, mikroWhere, findOptions);
+                const entities = await findWithRelations<Entity>(tx, this.entity, mikroWhere, findOptions);
 
                 for (const entity of entities) {
-                    tx.remove(entity);
+                    tx.remove(entity as object);
                 }
 
                 await tx.flush();

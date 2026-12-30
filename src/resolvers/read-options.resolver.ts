@@ -1,18 +1,20 @@
-import { EntityMetadata, LoadStrategy } from "@mikro-orm/sql";
+import { EntityMetadata } from "@mikro-orm/sql";
 import { AdapterMethodOptions } from "vsrepo";
 import { loadTreeToPopulate, parseMikroOrmRelations } from "../parsers/relations.parser.js";
-import { parseMikroOrmRelationsOptions, ParsedRelationsOptions } from "../parsers/relations-options.parser.js";
+import { parseMikroOrmRelationsOptions } from "../parsers/relations-options.parser.js";
 import { parseMikroOrmSelect } from "../parsers/select.parser.js";
 import { WhereParserOptions } from "../parsers/where.parser.js";
+import { RelationLoad } from "../types/relation-load.type.js";
 
 /** As opções de leitura de uma chamada: o que carregar (`select`, `relations`) e como (`relationsOptions`). */
 export type ReadInput<T> = Pick<AdapterMethodOptions<T>, "select" | "relations" | "relationsOptions">;
 
-/** Parte das opções do `find` do Mikro ORM que carrega os campos e as relations pedidos. */
-export interface MikroOrmReadOptions extends Partial<ParsedRelationsOptions> {
+/** O que carregar, para o `findWithRelations`. */
+export interface MikroOrmReadOptions {
     fields?: string[];
     populate?: string[];
-    strategy?: LoadStrategy;
+    /** As relations do `populate` que são carregadas à parte, por terem opções. */
+    relationLoads?: RelationLoad[];
 }
 
 /**
@@ -20,9 +22,6 @@ export interface MikroOrmReadOptions extends Partial<ParsedRelationsOptions> {
  *
  * - O `select` tem precedência: quando ele é informado, o `relations` é ignorado.
  * - O `relationsOptions` só vale para as relations que estão sendo carregadas.
- * - Havendo filtro em alguma relation, a chamada carrega as relations com `select-in`. Com `JOIN` (o padrão do
- *   Mikro ORM para to-one), o filtro da carga compartilha o `JOIN` do `where` e deixa de fora registros que o
- *   `where` selecionou, e as chaves `raw()` do `ignoreCase` são descartadas em silêncio.
  * - Devolve `undefined` quando não há nada a carregar (o `find` devolve a entidade com os campos escalares).
  */
 export function resolveMikroOrmReadOptions<T>(
@@ -55,11 +54,10 @@ export function resolveMikroOrmReadOptions<T>(
     if (fields.length > 0) options.fields = fields;
 
     if (populate.length > 0) {
-        const relationsOptions = parseMikroOrmRelationsOptions(tree, input.relationsOptions, meta, whereOptions);
+        const relationLoads = parseMikroOrmRelationsOptions(tree, input.relationsOptions, meta, whereOptions);
 
-        Object.assign(options, { populate }, relationsOptions);
-
-        if (relationsOptions.populateFilter) options.strategy = LoadStrategy.SELECT_IN;
+        options.populate = populate;
+        if (relationLoads.length > 0) options.relationLoads = relationLoads;
     }
 
     return options;

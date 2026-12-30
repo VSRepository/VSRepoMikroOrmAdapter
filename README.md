@@ -202,17 +202,19 @@ const user = await userRepository.get(1, {
 });
 ```
 
-| `relationsOptions`        | Mikro ORM                                                            |
-| ------------------------- | -------------------------------------------------------------------- |
-| `where`                   | `populateFilter` (same operators as the top-level `where`)           |
-| `order`                   | `populateOrderBy`                                                    |
-| `pagination`              | `populateHints`, applied **per parent record**                       |
-| nested `relationsOptions` | the same options on the nested relation path (e.g. `posts.comments`) |
+A relation with options is loaded by its own `em.populate`, after its parents:
+
+| `relationsOptions`        | Mikro ORM                                                                                |
+| ------------------------- | ---------------------------------------------------------------------------------------- |
+| `where`                   | `populateFilter`, or `where` in a many-to-many (same operators as the top-level `where`) |
+| `order`                   | `populateHints.orderBy`                                                                  |
+| `pagination`              | `populateHints.limit`/`offset`, applied **per parent record**                            |
+| nested `relationsOptions` | another `em.populate`, on the records of the relation                                    |
 
 Things to know:
 
 - `where` filters the **loaded** records, not the parent ones: every parent still comes back, with only the matching related records. To filter the parents by their relations, use `_some`/`_every`/`_none` in the top-level `where`.
-- When any relation has a `where`, the relations are loaded with the `select-in` strategy: with `JOIN` (Mikro ORM's default for to-one), the filter would share the `JOIN` of the main `where` and leave out records that it selected.
+- Because each relation with options is loaded on its own, the options of one never affect the others: a nested `where`, `order` or `pagination` doesn't remove, reorder or limit its parents.
 - The options of a relation that isn't being loaded are ignored: `relationsOptions` configures a relation, it doesn't load it.
 
 - Mikro ORM doesn't filter again a relation that the same `EntityManager` has already loaded: a second call with another `where` returns the records of the first one. To load it again, pass `adapterOptions: { refresh: true }` (it discards changes that haven't been flushed) or `{ disableIdentityMap: true }`, or use another fork.

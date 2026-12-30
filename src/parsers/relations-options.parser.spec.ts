@@ -50,201 +50,84 @@ const parse = (tree: LoadTree, options?: VSRepoRelationsOptions<User>) =>
 
 describe("parseMikroOrmRelationsOptions", () => {
     it("should return nothing without options", () => {
-        expect(parse({ posts: {} })).toEqual({});
-        expect(parse({ posts: {} }, {})).toEqual({});
+        expect(parse({ posts: {} })).toEqual([]);
+        expect(parse({ posts: {} }, {})).toEqual([]);
+        expect(parse({ posts: {} }, { posts: {} })).toEqual([]);
+        expect(parse({ posts: { comments: {} } }, { posts: { relationsOptions: { comments: {} } } })).toEqual([]);
     });
 
-    it("should convert the where of a relation into a { relation: filter } record", () => {
-        const result = parse(
-            { address: {}, posts: {} },
-            { address: { where: { street: "a" } }, posts: { where: { published: true } } },
-        );
-
-        expect(result.populateFilter).toEqual({ address: { street: "a" }, posts: { published: true } });
-    });
-
-    it("should use only the where of the loaded relations", () => {
-        const result = parse(
-            { address: {} },
-            { address: { where: { street: "a" } }, posts: { where: { published: true } } },
-        );
-
-        expect(result.populateFilter).toEqual({ address: { street: "a" } });
-        expect(result.populateHints).toBeUndefined();
-    });
-
-    it("should nest the filter of a relation inside its parent", () => {
-        const result = parse(
-            { posts: { comments: {} } },
-            {
-                posts: {
-                    where: { published: true },
-                    relationsOptions: { comments: { where: { approved: true } } },
+    it("should convert the options of each relation", () => {
+        expect(
+            parse(
+                { address: {}, posts: {} },
+                {
+                    address: { where: { street: "a" } },
+                    posts: {
+                        where: { published: true },
+                        order: { title: "DESC" },
+                        pagination: { limit: 5, offset: 2 },
+                    },
                 },
-            },
-        );
-
-        expect(result.populateFilter).toEqual({ posts: { published: true, comments: { approved: true } } });
-    });
-
-    it("should nest the filter of a relation whose parent has no where", () => {
-        const result = parse(
-            { posts: { comments: {} } },
-            { posts: { relationsOptions: { comments: { where: { approved: true } } } } },
-        );
-
-        expect(result.populateFilter).toEqual({ posts: { comments: { approved: true } } });
-    });
-
-    it("should convert the order, lowercasing the directions", () => {
-        const result = parse({ posts: {} }, { posts: { order: { title: "DESC" } } });
-
-        expect(result.populateOrderBy).toEqual({ posts: { title: "desc" } });
-    });
-
-    it("should merge an array of orderings into one object", () => {
-        const result = parse({ posts: {} }, { posts: { order: [{ title: "asc" }, { published: "desc" }] } });
-
-        expect(result.populateOrderBy).toEqual({ posts: { title: "asc", published: "desc" } });
-    });
-
-    it("should order a relation by its primary key when only its relations are ordered", () => {
-        const result = parse(
-            { posts: { comments: {} } },
-            { posts: { relationsOptions: { comments: { order: { text: "desc" } } } } },
-        );
-
-        expect(result.populateOrderBy).toEqual({ posts: { id: "asc", comments: { text: "desc" } } });
-    });
-
-    it("should keep the order of a relation when its relations are ordered too", () => {
-        const result = parse(
-            { posts: { comments: {} } },
+            ),
+        ).toEqual([
+            { path: "address", where: { street: "a" }, relations: [] },
             {
-                posts: {
-                    order: { title: "desc" },
-                    relationsOptions: { comments: { order: { text: "desc" } } },
-                },
+                path: "posts",
+                where: { published: true },
+                orderBy: [{ title: "desc" }],
+                limit: 5,
+                offset: 2,
+                relations: [],
             },
-        );
-
-        expect(result.populateOrderBy).toEqual({ posts: { title: "desc", comments: { text: "desc" } } });
+        ]);
     });
 
-    it("should convert the pagination into per-parent hints by relation path", () => {
-        const result = parse(
-            { posts: { comments: {} } },
-            {
-                posts: {
-                    pagination: { limit: 5, offset: 2 },
-                    relationsOptions: { comments: { pagination: { limit: 1 } } },
-                },
-            },
-        );
-
-        expect(result.populateHints).toEqual({ posts: { limit: 5, offset: 2 }, "posts.comments": { limit: 1 } });
+    it("should use only the options of the loaded relations", () => {
+        expect(
+            parse({ address: {} }, { address: { where: { street: "a" } }, posts: { where: { published: true } } }),
+        ).toEqual([{ path: "address", where: { street: "a" }, relations: [] }]);
     });
 
-    it("should use an unbounded limit for a per-parent offset without limit", () => {
-        const result = parse({ posts: {} }, { posts: { pagination: { offset: 3 } } });
+    it("should keep the options of a nested relation apart from the ones of its parent", () => {
+        const nested = { comments: { where: { approved: true } } };
+        const comments = { path: "comments", where: { approved: true }, relations: [] };
 
-        expect(result.populateHints).toEqual({ posts: { limit: UNBOUNDED_LIMIT, offset: 3 } });
+        expect(parse({ posts: { comments: {} } }, { posts: { relationsOptions: nested } })).toEqual([
+            { path: "posts", relations: [comments] },
+        ]);
+        expect(
+            parse(
+                { posts: { comments: {} } },
+                { posts: { where: { comments: { _some: { approved: false } } }, relationsOptions: nested } },
+            ),
+        ).toEqual([{ path: "posts", where: { comments: { $some: { approved: false } } }, relations: [comments] }]);
+    });
+
+    it("should keep a where that only has raw keys (ignoreCase)", () => {
+        const [load] = parse({ address: {} }, { address: { where: { street: { equals: "A", ignoreCase: true } } } });
+
+        expect(Reflect.ownKeys(load!.where!)).toHaveLength(1);
+    });
+
+    it("should ignore an empty where", () => {
+        expect(parse({ posts: {} }, { posts: { where: {} } })).toEqual([]);
+    });
+
+    it("should keep the list of orderings as it is", () => {
+        const order = [{ title: "asc" }, { published: "desc" }] as const;
+
+        expect(parse({ posts: {} }, { posts: { order: [...order] } })[0]!.orderBy).toEqual(order);
+    });
+
+    it("should use an unbounded limit for an offset without limit", () => {
+        expect(parse({ posts: {} }, { posts: { pagination: { offset: 3 } } })).toEqual([
+            { path: "posts", limit: UNBOUNDED_LIMIT, offset: 3, relations: [] },
+        ]);
     });
 
     it("should keep limit 0", () => {
-        const result = parse({ posts: {} }, { posts: { pagination: { limit: 0 } } });
-
-        expect(result.populateHints).toEqual({ posts: { limit: 0 } });
-    });
-
-    describe("when the where of a relation filters a relation that is loaded with its own where", () => {
-        it("should move the where into a $and so the key is free for the filter of the load", () => {
-            const result = parse(
-                { posts: { comments: {} } },
-                {
-                    posts: {
-                        where: { comments: { _some: { approved: false } } },
-                        relationsOptions: { comments: { where: { approved: true } } },
-                    },
-                },
-            );
-
-            expect(result.populateFilter).toEqual({
-                posts: { $and: [{ comments: { $some: { approved: false } } }], comments: { approved: true } },
-            });
-        });
-
-        it("should keep the rest of the where inside the $and", () => {
-            const result = parse(
-                { posts: { comments: {} } },
-                {
-                    posts: {
-                        where: { published: true, comments: { _none: { text: "a" } } },
-                        relationsOptions: { comments: { where: { approved: true } } },
-                    },
-                },
-            );
-
-            expect(result.populateFilter).toEqual({
-                posts: {
-                    $and: [{ published: true, comments: { $none: { text: "a" } } }],
-                    comments: { approved: true },
-                },
-            });
-        });
-
-        it("should detect the relation inside OR, NOT and AND", () => {
-            const where = { OR: [{ published: true }, { comments: { _some: {} } }] };
-            const relationsOptions = { comments: { where: { approved: true } } };
-
-            const result = parse({ posts: { comments: {} } }, { posts: { where, relationsOptions } });
-
-            expect(result.populateFilter).toEqual({
-                posts: {
-                    $and: [{ $or: [{ published: true }, { comments: { $some: {} } }] }],
-                    comments: { approved: true },
-                },
-            });
-
-            const not = parse(
-                { posts: { comments: {} } },
-                { posts: { where: { NOT: { comments: { _some: {} } } }, relationsOptions } },
-            );
-            const and = parse(
-                { posts: { comments: {} } },
-                { posts: { where: { AND: [{ comments: { _some: {} } }] }, relationsOptions } },
-            );
-
-            expect(Object.keys(not.populateFilter!.posts as object).sort()).toEqual(["$and", "comments"]);
-            expect(Object.keys(and.populateFilter!.posts as object).sort()).toEqual(["$and", "comments"]);
-        });
-
-        it("should keep the plain format when the where does not filter the loaded relation", () => {
-            const result = parse(
-                { posts: { comments: {} } },
-                {
-                    posts: {
-                        where: { published: true },
-                        relationsOptions: { comments: { where: { approved: true } } },
-                    },
-                },
-            );
-
-            expect(result.populateFilter).toEqual({ posts: { published: true, comments: { approved: true } } });
-        });
-
-        it("should keep the plain format when the loaded relation has no where", () => {
-            const result = parse(
-                { posts: { comments: {} } },
-                {
-                    posts: {
-                        where: { comments: { _some: { approved: false } } },
-                        relationsOptions: { comments: { order: { text: "asc" } } },
-                    },
-                },
-            );
-
-            expect(result.populateFilter).toEqual({ posts: { comments: { $some: { approved: false } } } });
-        });
+        expect(parse({ posts: {} }, { posts: { pagination: { limit: 0 } } })).toEqual([
+            { path: "posts", limit: 0, relations: [] },
+        ]);
     });
 });

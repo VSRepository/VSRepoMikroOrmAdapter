@@ -2047,3 +2047,567 @@ describe("select of embedded properties", () => {
         ).toEqual([{ s: "Rua RJ", c: "CWB" }]);
     });
 });
+
+describe("relationsOptions of relations that depend on each other", () => {
+    class Country {
+        id!: number;
+        name!: string;
+    }
+
+    class Home {
+        street!: string;
+        country?: Country | null;
+    }
+
+    class Writer {
+        id!: number;
+        name!: string;
+        age!: number;
+        home?: Home | null;
+        boss?: Writer | null;
+        badge?: Badge | null;
+        articles = new Collection<Article>(this);
+        articlesDesc = new Collection<Article>(this);
+    }
+
+    class Badge {
+        id!: number;
+        code!: string;
+        writer!: Writer;
+    }
+
+    class Article {
+        id!: number;
+        title!: string;
+        author!: Writer;
+        reviewer?: Writer | null;
+        cover?: Cover | null;
+        notes = new Collection<Note>(this);
+        labels = new Collection<Label>(this);
+    }
+
+    class Cover {
+        id!: number;
+        color!: string;
+        article!: Article;
+    }
+
+    class Note {
+        id!: number;
+        text!: string;
+        article!: Article;
+    }
+
+    class Label {
+        id!: number;
+        name!: string;
+        articles = new Collection<Article>(this);
+    }
+
+    const id = { type: "number", primary: true } as const;
+    const text = { type: "string" } as const;
+
+    let library: MikroORM;
+    const queries: string[] = [];
+
+    const repo = <T extends object>(entity: new () => T, em = library.em.fork()) =>
+        new VSRepoMikroOrmAdapter<any>(em, { entity }) as any;
+    const ids = (list: any): number[] => (list.getItems ? list.getItems() : list).map((item: any) => item.id);
+
+    beforeAll(async () => {
+        library = await MikroORM.init({
+            dbName: ":memory:",
+            logger: message => queries.push(message),
+            debug: ["query"],
+            colors: false,
+            entities: [
+                new EntitySchema<Country>({ class: Country, properties: { id, name: text } }),
+                new EntitySchema<Home>({
+                    class: Home,
+                    embeddable: true,
+                    properties: { street: text, country: { kind: "m:1", entity: () => Country, nullable: true } },
+                }),
+                new EntitySchema<Writer>({
+                    class: Writer,
+                    properties: {
+                        id,
+                        name: text,
+                        age: { type: "number" },
+                        home: { kind: "embedded", entity: () => Home, nullable: true },
+                        boss: { kind: "m:1", entity: () => Writer, nullable: true },
+                        badge: { kind: "1:1", entity: () => Badge, mappedBy: "writer", nullable: true },
+                        articles: { kind: "1:m", entity: () => Article, mappedBy: "author" },
+                        articlesDesc: {
+                            kind: "1:m",
+                            entity: () => Article,
+                            mappedBy: "author",
+                            orderBy: { title: "desc" },
+                        },
+                    },
+                }),
+                new EntitySchema<Badge>({
+                    class: Badge,
+                    properties: {
+                        id,
+                        code: text,
+                        writer: { kind: "1:1", entity: () => Writer, inversedBy: "badge", owner: true },
+                    },
+                }),
+                new EntitySchema<Article>({
+                    class: Article,
+                    properties: {
+                        id,
+                        title: text,
+                        author: { kind: "m:1", entity: () => Writer },
+                        reviewer: { kind: "m:1", entity: () => Writer, nullable: true },
+                        cover: { kind: "1:1", entity: () => Cover, mappedBy: "article", nullable: true },
+                        notes: { kind: "1:m", entity: () => Note, mappedBy: "article" },
+                        labels: { kind: "m:n", entity: () => Label, inversedBy: "articles", fixedOrder: true },
+                    },
+                }),
+                new EntitySchema<Cover>({
+                    class: Cover,
+                    properties: {
+                        id,
+                        color: text,
+                        article: { kind: "1:1", entity: () => Article, inversedBy: "cover", owner: true },
+                    },
+                }),
+                new EntitySchema<Note>({
+                    class: Note,
+                    properties: { id, text, article: { kind: "m:1", entity: () => Article } },
+                }),
+                new EntitySchema<Label>({
+                    class: Label,
+                    properties: {
+                        id,
+                        name: text,
+                        articles: { kind: "m:n", entity: () => Article, mappedBy: "labels" },
+                    },
+                }),
+            ],
+        });
+    });
+
+    afterAll(async () => {
+        await library.close();
+    });
+
+    // Articles 1 to 4 are by Ana, reviewed by Cid, Bob, Bob and nobody. Article 1 has three notes, 2 has two and 4 has one.
+    beforeEach(async () => {
+        await library.schema.refresh();
+
+        const em = library.em.fork();
+
+        await em.insertMany(Country, [{ id: 1, name: "Brasil" }]);
+        em.create(Writer, { id: 1, name: "Ana", age: 30, home: { street: "A", country: 1 as any } });
+        await em.flush();
+        await em.insertMany(Writer, [
+            { id: 2, name: "Bob", age: 40, boss: 1 },
+            { id: 3, name: "Cid", age: 40, boss: 2 },
+        ]);
+        await em.insertMany(Badge, [
+            { id: 1, code: "AAA", writer: 1 },
+            { id: 2, code: "BBB", writer: 2 },
+        ]);
+        await em.insertMany(Article, [
+            { id: 1, title: "a1", author: 1, reviewer: 3 },
+            { id: 2, title: "a2", author: 1, reviewer: 2 },
+            { id: 3, title: "a3", author: 1, reviewer: 2 },
+            { id: 4, title: "a4", author: 1 },
+        ]);
+        await em.insertMany(Cover, [
+            { id: 1, color: "red", article: 1 },
+            { id: 2, color: "blue", article: 2 },
+        ]);
+        await em.insertMany(Note, [
+            { id: 1, text: "z", article: 1 },
+            { id: 2, text: "y", article: 1 },
+            { id: 3, text: "x", article: 1 },
+            { id: 4, text: "c", article: 2 },
+            { id: 5, text: "b", article: 2 },
+            { id: 6, text: "a", article: 4 },
+        ]);
+        await em.insertMany(Label, [
+            { id: 1, name: "red" },
+            { id: 2, name: "green" },
+            { id: 3, name: "blue" },
+        ]);
+
+        // The fixed order of the labels of article 1 is 3, 1, 2.
+        for (const [article, label] of [
+            [1, 3],
+            [1, 1],
+            [1, 2],
+            [2, 1],
+            [3, 1],
+        ] as const) {
+            (await em.findOneOrFail(Article, article, { populate: ["labels"] })).labels.add(
+                em.getReference(Label, label),
+            );
+            await em.flush();
+        }
+
+        queries.length = 0;
+    });
+
+    describe("where of a relation that filters by another relation", () => {
+        it.each<[string, object, number[]]>([
+            ["_some", { notes: { _some: { text: "a" } } }, [4]],
+            ["_none", { notes: { _none: {} } }, [3]],
+            ["_every", { notes: { _every: { text: { in: ["a", "b", "c"] } } } }, [2, 3, 4]],
+            ["_with", { reviewer: { _with: { name: "Bob" } } }, [2, 3]],
+            ["_without", { reviewer: { _without: {} } }, [4]],
+            ["scalar and _some", { title: { not: "a1" }, notes: { _some: {} } }, [2, 4]],
+            ["ignoreCase", { title: { equals: "A3", ignoreCase: true } }, [3]],
+            ["OR", { OR: [{ title: "a3" }, { notes: { _some: { text: "a" } } }] }, [3, 4]],
+            ["empty OR", { OR: [] }, []],
+        ])("should filter a 1:m and a m:n with %s", async (_case, where, expected) => {
+            const options = { articles: { where, order: { id: "asc" } } };
+            const [ana] = await repo(Writer).findMany(
+                { id: 1 },
+                { relations: { articles: true }, relationsOptions: options },
+            );
+            const [red] = await repo(Label).findMany(
+                { id: 1 },
+                { relations: { articles: true }, relationsOptions: options },
+            );
+
+            expect(ids(ana.articles)).toEqual(expected);
+            expect(ids(red.articles)).toEqual(expected.filter(article => article !== 4));
+        });
+
+        it("should filter also when the filtered relation is loaded", async () => {
+            const [ana] = await repo(Writer).findMany(
+                { id: 1 },
+                {
+                    relations: { articles: { notes: true, reviewer: true } },
+                    relationsOptions: {
+                        articles: {
+                            where: { notes: { _some: { text: "z" } }, reviewer: { _with: { name: "Cid" } } },
+                            relationsOptions: { notes: { order: { text: "asc" } } },
+                        },
+                    },
+                },
+            );
+
+            expect(ids(ana.articles)).toEqual([1]);
+            expect(ana.articles[0].reviewer.name).toBe("Cid");
+            expect(ids(ana.articles[0].notes)).toEqual([3, 2, 1]);
+        });
+
+        it("should filter an inverse 1:1", async () => {
+            const badgeOf = async (code: string) =>
+                (
+                    await repo(Writer).findOne(
+                        { id: 1 },
+                        {
+                            relations: { badge: true },
+                            relationsOptions: { badge: { where: { code: { equals: code, ignoreCase: true } } } },
+                        },
+                    )
+                ).badge;
+
+            expect(await badgeOf("zzz")).toBeNull();
+            expect((await badgeOf("aaa")).id).toBe(1);
+        });
+    });
+
+    describe("where of a relation and the records that have it", () => {
+        it("should not leave out a root record, with a m:1", async () => {
+            const found = await repo(Writer).findMany(
+                { boss: { _with: { name: "Ana" } } },
+                { relations: { boss: true }, relationsOptions: { boss: { where: { age: { gt: 35 } } } } },
+            );
+
+            expect(ids(found)).toEqual([2]);
+            expect(found[0].boss).toBeNull();
+        });
+
+        it.each(["findMany", "updateManyReturning", "deleteManyReturning"])(
+            "should not leave out a root record in %s, with an inverse 1:1",
+            async method => {
+                const where = { badge: { _with: { code: "BBB" } } };
+                const options = {
+                    relations: { badge: true },
+                    relationsOptions: { badge: { where: { code: "CCC" } } },
+                };
+                const target = repo(Writer) as any;
+
+                if (method === "deleteManyReturning") {
+                    await library.em.fork().nativeUpdate(Article, { id: { $in: [2, 3] } }, { reviewer: null });
+                    await library.em.fork().nativeUpdate(Writer, { id: 3 }, { boss: null });
+                }
+
+                const args = method === "updateManyReturning" ? [where, { age: 41 }, options] : [where, options];
+                const deleting = target[method](...args);
+
+                if (method === "deleteManyReturning") {
+                    // The badge still points to the record, so the DELETE fails, but only if the record was found.
+                    await expect(deleting).rejects.toMatchObject({ code: "FOREIGN_KEY_VIOLATION" });
+                    return;
+                }
+
+                const found = await deleting;
+
+                expect(ids(found)).toEqual([2]);
+                expect(found[0].badge).toBeNull();
+            },
+        );
+
+        it("should keep the order and the pagination of the root", async () => {
+            const found = await repo(Writer).findMany(
+                { boss: { _with: {} } },
+                {
+                    relations: { boss: true },
+                    relationsOptions: { boss: { where: { name: "nobody" } } },
+                    order: [{ boss: { name: "desc" } }, { id: "asc" }],
+                    pagination: { limit: 1 },
+                },
+            );
+
+            expect(ids(found)).toEqual([3]);
+        });
+
+        it("should filter a to-one whose record is also loaded by another relation of the call", async () => {
+            await library.em.fork().nativeUpdate(Article, { id: 1 }, { reviewer: 1 });
+
+            const [article] = await repo(Article).findMany(
+                { id: 1 },
+                {
+                    relations: { author: { badge: true }, reviewer: true },
+                    relationsOptions: { reviewer: { where: { name: "Bob" } } },
+                },
+            );
+
+            expect(article.author.badge.code).toBe("AAA");
+            expect(article.reviewer).toBeNull();
+        });
+
+        it("should not leave out a nested record", async () => {
+            const [ana] = await repo(Writer).findMany(
+                { id: 1 },
+                {
+                    relations: { articles: { cover: true } },
+                    relationsOptions: {
+                        articles: {
+                            where: { cover: { _with: { color: "red" } } },
+                            relationsOptions: { cover: { where: { color: "blue" } } },
+                        },
+                    },
+                },
+            );
+
+            expect(ids(ana.articles)).toEqual([1]);
+            expect(ana.articles[0].cover).toBeNull();
+        });
+    });
+
+    describe("pagination of a relation and options of the nested one", () => {
+        it.each<[string, object, object]>([
+            ["the order of a 1:m", { notes: true }, { notes: { order: { text: "asc" } } }],
+            ["the where of a 1:m", { notes: true }, { notes: { where: { text: { gte: "a" } } } }],
+            ["the where of a m:n", { labels: true }, { labels: { where: { name: { contains: "e" } } } }],
+            ["the where of an inverse 1:1", { cover: true }, { cover: { where: { color: "blue" } } }],
+        ])("should limit the parents, with %s", async (_case, relations, relationsOptions) => {
+            const options = {
+                relations: { articles: relations },
+                relationsOptions: { articles: { order: { id: "asc" }, pagination: { limit: 2 }, relationsOptions } },
+            };
+            const [ana] = await repo(Writer).findMany({ id: 1 }, options);
+            const [red] = await repo(Label).findMany({ id: 1 }, options);
+
+            expect(ids(ana.articles)).toEqual([1, 2]);
+            expect(ids(red.articles)).toEqual([1, 2]);
+        });
+
+        it("should not limit a nested m:n without options", async () => {
+            const [ana] = await repo(Writer).findMany(
+                { id: 1 },
+                {
+                    relations: { articles: { labels: true } },
+                    relationsOptions: { articles: { order: { id: "asc" }, pagination: { limit: 1 } } },
+                },
+            );
+
+            expect(ids(ana.articles)).toEqual([1]);
+            expect(ids(ana.articles[0].labels)).toEqual([3, 1, 2]);
+        });
+
+        it("should paginate both", async () => {
+            const [ana] = await repo(Writer).findMany(
+                { id: 1 },
+                {
+                    relations: { articles: { notes: true } },
+                    relationsOptions: {
+                        articles: {
+                            order: { id: "desc" },
+                            pagination: { limit: 2, offset: 2 },
+                            relationsOptions: { notes: { order: { text: "asc" }, pagination: { limit: 1 } } },
+                        },
+                    },
+                },
+            );
+
+            expect(ids(ana.articles)).toEqual([2, 1]);
+            expect(ana.articles.getItems().map((article: Article) => ids(article.notes))).toEqual([[5], [3]]);
+        });
+    });
+
+    describe("order", () => {
+        it("should keep the priority of a list that repeats a relation", async () => {
+            await library.em.fork().nativeUpdate(Article, { id: 1 }, { title: "a9" });
+
+            const [ana] = await repo(Writer).findMany(
+                { id: 1 },
+                {
+                    relations: { articles: true },
+                    relationsOptions: {
+                        articles: {
+                            where: { reviewer: { _with: {} } },
+                            order: [{ reviewer: { age: "asc" } }, { title: "desc" }, { reviewer: { name: "asc" } }],
+                        },
+                    },
+                },
+            );
+
+            expect(ids(ana.articles)).toEqual([1, 3, 2]);
+        });
+
+        it("should keep the order of the metadata and the fixed order when only the nested relation is ordered", async () => {
+            const [ana] = await repo(Writer).findMany(
+                { id: 1 },
+                {
+                    relations: { articlesDesc: { notes: true, labels: { articles: true } } },
+                    relationsOptions: {
+                        articlesDesc: {
+                            relationsOptions: {
+                                notes: { order: { text: "asc" } },
+                                labels: { relationsOptions: { articles: { order: { id: "desc" } } } },
+                            },
+                        },
+                    },
+                },
+            );
+
+            const [, , , first] = ana.articlesDesc.getItems();
+
+            expect(ids(ana.articlesDesc)).toEqual([4, 3, 2, 1]);
+            expect(ids(first.notes)).toEqual([3, 2, 1]);
+            expect(ids(first.labels)).toEqual([3, 1, 2]);
+            expect(ids(first.labels[1].articles)).toEqual([3, 2, 1]);
+        });
+    });
+
+    describe("result", () => {
+        const options = {
+            relationsOptions: {
+                articles: {
+                    where: { id: { lte: 2 } },
+                    order: { id: "desc" },
+                    relationsOptions: { notes: { order: { text: "asc" }, pagination: { limit: 1 } } },
+                },
+            },
+        } as const;
+        const relations = { boss: true, articles: { notes: true, reviewer: true } } as const;
+        const select = {
+            name: true,
+            articles: { title: true, notes: { text: true }, reviewer: { name: true } },
+        } as const;
+
+        const selected = {
+            id: 1,
+            name: "Ana",
+            articles: [
+                { id: 2, title: "a2", reviewer: { id: 2, name: "Bob" }, notes: [{ id: 5, text: "b" }] },
+                { id: 1, title: "a1", reviewer: { id: 3, name: "Cid" }, notes: [{ id: 3, text: "x" }] },
+            ],
+        };
+
+        it.each([undefined, { disableIdentityMap: true }, { refresh: true }])(
+            "should serialize only what was selected, with %j",
+            async adapterOptions => {
+                const [ana] = await repo(Writer).findMany({ id: 1 }, { ...options, select, adapterOptions });
+                const json = JSON.parse(JSON.stringify(ana));
+
+                for (const article of json.articles) for (const note of article.notes) delete note.article;
+                for (const article of json.articles) delete article.author;
+
+                expect(json).toEqual(selected);
+            },
+        );
+
+        it("should serialize every relation", async () => {
+            const [ana] = await repo(Writer).findMany({ id: 1 }, { ...options, relations });
+            const json = JSON.parse(JSON.stringify(ana));
+
+            expect(json.articles.map((article: any) => [article.reviewer.name, article.notes[0].text])).toEqual([
+                ["Bob", "b"],
+                ["Cid", "x"],
+            ]);
+        });
+
+        it("should leave the identity map untouched with disableIdentityMap", async () => {
+            const em = library.em.fork();
+
+            await repo(Writer, em).findMany(
+                { id: 1 },
+                { ...options, relations, adapterOptions: { disableIdentityMap: true } },
+            );
+
+            expect([...(em.getUnitOfWork().getIdentityMap() as Iterable<object>)]).toEqual([]);
+        });
+
+        it("should run one query per relation with options", async () => {
+            await repo(Writer).findMany({ id: 1 }, { ...options, relations });
+
+            expect(queries).toHaveLength(3);
+        });
+
+        it("should not write anything when the loaded entity is flushed", async () => {
+            const em = library.em.fork();
+
+            await repo(Writer, em).findMany({ id: 1 }, { ...options, relations });
+            await repo(Article, em).findMany(
+                {},
+                {
+                    relations: { labels: true, reviewer: true, cover: true },
+                    relationsOptions: {
+                        labels: { where: { name: "red" } },
+                        reviewer: { where: { name: "nobody" } },
+                        cover: { where: { color: "none" } },
+                    },
+                },
+            );
+            queries.length = 0;
+            await em.flush();
+
+            expect(queries).toEqual([]);
+        });
+
+        it.each(["update", "save"])("should apply the options to the result of %s", async method => {
+            const target = repo(Writer) as any;
+            const args = method === "save" ? [{ id: 1, age: 31 }] : [{ id: 1 }, { age: 31 }];
+            const ana = await target[method](...args, { ...options, relations });
+
+            expect(ana.age).toBe(31);
+            expect(ids(ana.articles)).toEqual([2, 1]);
+            expect(ids(ana.articles[0].notes)).toEqual([5]);
+        });
+
+        it("should keep loading the relation of an embedded", async () => {
+            const countryOf = async (name: string) =>
+                (
+                    await repo(Writer).findOne(
+                        { id: 1 },
+                        {
+                            select: { home: { street: true, country: { name: true } } },
+                            relationsOptions: { home: { relationsOptions: { country: { where: { name } } } } } as any,
+                        },
+                    )
+                ).home.country;
+
+            expect((await countryOf("Brasil")).name).toBe("Brasil");
+        });
+    });
+});

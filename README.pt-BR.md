@@ -202,17 +202,19 @@ const user = await userRepository.get(1, {
 });
 ```
 
-| `relationsOptions`          | Mikro ORM                                                                |
-| --------------------------- | ------------------------------------------------------------------------ |
-| `where`                     | `populateFilter` (mesmos operadores do `where` principal)                |
-| `order`                     | `populateOrderBy`                                                        |
-| `pagination`                | `populateHints`, aplicado **por registro pai**                           |
-| `relationsOptions` aninhado | as mesmas opções no caminho da relation aninhada (ex.: `posts.comments`) |
+Uma relation com opções é carregada por um `em.populate` próprio, depois dos pais:
+
+| `relationsOptions`          | Mikro ORM                                                                                 |
+| --------------------------- | ----------------------------------------------------------------------------------------- |
+| `where`                     | `populateFilter`, ou `where` em uma many-to-many (mesmos operadores do `where` principal) |
+| `order`                     | `populateHints.orderBy`                                                                   |
+| `pagination`                | `populateHints.limit`/`offset`, aplicado **por registro pai**                             |
+| `relationsOptions` aninhado | outro `em.populate`, nos registros da relation                                            |
 
 O que vale saber:
 
 - O `where` filtra os registros **carregados**, não os pais: todo pai continua voltando, só com os registros relacionados que casam. Para filtrar os pais pelas relations deles, use `_some`/`_every`/`_none` no `where` principal.
-- Quando alguma relation tem `where`, as relations são carregadas com a estratégia `select-in`: com `JOIN` (o padrão do Mikro ORM para to-one), o filtro dividiria o `JOIN` do `where` principal e deixaria de fora registros que ele selecionou.
+- Como cada relation com opções é carregada à parte, as opções de uma nunca afetam as outras: um `where`, `order` ou `pagination` aninhado não remove, reordena nem limita os pais.
 - As options de uma relation que não está sendo carregada são ignoradas: o `relationsOptions` configura uma relation, não a carrega.
 
 - O Mikro ORM não filtra de novo uma relation que o mesmo `EntityManager` já carregou: uma segunda chamada com outro `where` devolve os registros da primeira. Para carregá-la de novo, passe `adapterOptions: { refresh: true }` (descarta alterações que ainda não passaram pelo `flush`) ou `{ disableIdentityMap: true }`, ou use outro fork.
@@ -359,7 +361,7 @@ Níveis de isolamento aceitos pelo `runInTransaction`:
 | Oracle                 | `ReadCommitted`, `Serializable`                                         |
 | SQLite, libSQL, SQL.js | nenhum (um nível de isolamento não é aceito)                            |
 
-No Oracle, um `INSERT` em lote montado pelo Mikro ORM só mantém as colunas da primeira linha, então `createMany`/`createManyReturning` completam as chaves que faltam nas outras linhas com `DEFAULT` para não perder dados em silêncio.
+No Oracle, um `INSERT` em lote montado pelo Mikro ORM só mantém as colunas da primeira linha, então `createMany`/`createManyReturning` completam as chaves que faltam em cada linha com `DEFAULT` (`NULL` para uma propriedade embedded guardada como JSON) para não perder dados em silêncio.
 
 ## Transações
 
