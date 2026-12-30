@@ -306,11 +306,14 @@ await bookRepository.save(merged);
 Como os helpers transformam um objeto comum em entidade (quando não há match):
 
 - um objeto com **só a chave primária** vira uma referência a um registro que já existe (`em.getReference`);
+- um objeto com a chave primária de um registro que o `EntityManager` já conhece atualiza esse registro (`em.assign`);
 - qualquer outro objeto vira uma entidade **nova** (`em.create`), inserida no próximo `flush`;
 - uma instância de entidade é usada como está;
 - passe a opção `create` para mudar isso, ex.: `create: data => em.getReference(Tag, data.id)`, ou quando o `EntityManager` não puder ser encontrado a partir da entidade que guarda o campo.
 
 A coleção (ou referência) é alterada no lugar e devolvida, então o próximo `flush` persiste só a diferença. O merge em si não persiste nada.
+
+Uma `Collection` ou `ScalarRef` passada como origem sem estar carregada conta como não informada: o `replaceCollection` e o `replaceScalarReference` mantêm o valor atual.
 
 ## Métodos atômicos e de agregação
 

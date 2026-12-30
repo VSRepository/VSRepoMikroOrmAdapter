@@ -29,6 +29,9 @@ All notable changes to this project will be documented in this file.
 - Writes that make a global filter hide the record (e.g. a soft delete by `update`) now return it. With `select` or `relations` they failed with `NOT_FOUND` and **the write was rolled back**, and the `*ManyReturning` methods left the record out of the result
 - `sum`, `average`, `min` and `max` now apply the global filters of the relations, as `count` and `findMany` do: the ones used in `where` and the required to-one ones. The result **included records that should be left out**, with no error
 - `sum`, `average`, `min` and `max` no longer fail when `where` uses a relation that has a column with the same name, a self relation or the inverse side of a one-to-one
+- `replaceCollection` and `replaceScalarReference` no longer **erase the current value** when the source is a `Collection` or `ScalarRef` that isn't loaded
+- The merge helpers now write the fields of an object whose record the `EntityManager` already knows. They changed the entity but **nothing reached the database**, with no error
+- The merge helpers now recognize a primary key that is a foreign key, a custom type or a `Date`. The changes were lost or failed with a duplicate key, and an object with only such a key failed instead of becoming a reference
 
 ## [Unreleased] (Português)
 
@@ -53,6 +56,9 @@ All notable changes to this project will be documented in this file.
 - As escritas que fazem o registro cair num filtro global (ex: soft delete por `update`) agora o devolvem. Com `select` ou `relations` elas falhavam com `NOT_FOUND` e **a escrita era desfeita**, e os `*ManyReturning` deixavam o registro de fora do resultado
 - `sum`, `average`, `min` e `max` agora aplicam os filtros globais das relations, como o `count` e o `findMany`: os das usadas no `where` e os das to-one obrigatórias. O resultado **incluía registros que deveriam ficar de fora**, sem nenhum erro
 - `sum`, `average`, `min` e `max` não falham mais quando o `where` usa uma relation que tem uma coluna de mesmo nome, uma autorrelação ou o lado inverso de um 1:1
+- O `replaceCollection` e o `replaceScalarReference` não **apagam mais o valor atual** quando a origem é uma `Collection` ou `ScalarRef` que não foi carregada
+- Os helpers de merge agora gravam os campos de um objeto cujo registro o `EntityManager` já conhece. Eles alteravam a entidade, mas **nada chegava ao banco**, sem nenhum erro
+- Os helpers de merge agora reconhecem uma chave primária que é FK, custom type ou `Date`. As alterações se perdiam ou falhavam por chave duplicada, e um objeto só com essa chave falhava em vez de virar uma referência
 
 ---
 

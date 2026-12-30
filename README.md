@@ -306,11 +306,14 @@ await bookRepository.save(merged);
 How the helpers turn a plain object into an entity (when there's no match):
 
 - an object with **only the primary key** becomes a reference to a record that already exists (`em.getReference`);
+- an object with the primary key of a record that the `EntityManager` already knows updates that record (`em.assign`);
 - any other object becomes a **new** entity (`em.create`), inserted on the next `flush`;
 - an entity instance is used as is;
 - pass the `create` option to change it, e.g. `create: data => em.getReference(Tag, data.id)`, or when the `EntityManager` can't be found from the entity that holds the field.
 
 The collection (or reference) is changed in place and returned, so the next `flush` persists only the difference. Nothing is persisted by the merge itself.
+
+A `Collection` or `ScalarRef` given as source that isn't loaded counts as not informed: `replaceCollection` and `replaceScalarReference` keep the current value.
 
 ## Atomic and aggregation methods
 

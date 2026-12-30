@@ -1,5 +1,15 @@
-import { Collection, EntityManager, EntityMetadata, Reference, ScalarReference, Utils, wrap } from "@mikro-orm/sql";
+import {
+    Collection,
+    EntityManager,
+    EntityMetadata,
+    EntityProperty,
+    Reference,
+    ScalarReference,
+    Utils,
+    wrap,
+} from "@mikro-orm/sql";
 import type { CollectionLike, DeepPartial } from "vsrepo";
+import { primaryKeyOf } from "./primary-key.util.js";
 
 /*
  * Helpers for the `customFn` of `mergeConfig.fields` in `VSRepository.merge()`/`combine()`.
@@ -47,7 +57,8 @@ export interface CreateEntityOptions<T> {
      * How to create the entity from a partial object that does not match a record already loaded.
      *
      * By default, an object containing **only the primary key** becomes a reference to an existing record
-     * (`em.getReference`), while every other object becomes a new entity (`em.create`) inserted by the next `flush`.
+     * (`em.getReference`), an object with the primary key of a record known by the EntityManager updates it
+     * (`em.assign`), and every other object becomes a new entity (`em.create`) inserted by the next `flush`.
      * Use `create` to change this behavior (for example, `data => em.getReference(Tag, data.id)`) or when the
      * EntityManager cannot be discovered from the entity that contains the field.
      */
@@ -134,7 +145,46 @@ function sourceItems<I>(source: unknown): DeepPartial<I>[] {
     throw new TypeError("The source of a collection field must be an array or a collection.");
 }
 
-/** Creates the entity for `data`: a reference when it contains only the primary key, or a new entity otherwise. */
+/**
+ * A value of `field` that can be compared with `===`: two equal dates, custom type values, or relations are different
+ * instances. Returns `undefined` when there is no value.
+ */
+function comparableKey(value: unknown, field: string, meta?: EntityMetadata, em?: EntityManager): unknown {
+    const prop = (meta?.properties as Record<string, EntityProperty | undefined> | undefined)?.[field];
+    let key = Reference.unwrapReference(value as object) as unknown;
+
+    if (prop?.targetMeta && (Utils.isPlainObject(key) || Utils.isEntity(key))) {
+        key = primaryKeyOf(key as object, prop.targetMeta);
+    }
+
+    if (key === undefined || key === null) return undefined;
+    if (prop?.customType && em) key = prop.customType.convertToDatabaseValue(key, em.getPlatform(), {});
+
+    // The hash doesn't tell other objects (e.g. an embeddable) apart.
+    const hashable = key instanceof Date || Array.isArray(key) || Buffer.isBuffer(key);
+
+    return hashable ? Utils.getPrimaryKeyHash(Utils.flatten([key as any], true) as any) : key;
+}
+
+/** `assignDefined` without the primary keys that `target` already has, which may be another representation of them. */
+function assignMatched(meta: EntityMetadata | undefined, em: EntityManager | undefined): MergeEntityFn<object> {
+    return (target, source) => {
+        const values = { ...source } as Record<string, unknown>;
+
+        for (const key of (meta?.primaryKeys ?? []) as string[]) {
+            const current = comparableKey((target as Record<string, unknown>)[key], key, meta, em);
+
+            if (current === comparableKey(values[key], key, meta, em)) delete values[key];
+        }
+
+        return assignDefined(target, values);
+    };
+}
+
+/**
+ * Creates the entity for `data`: a reference when it contains only the primary key, the record itself when the
+ * EntityManager already knows it, or a new entity otherwise.
+ */
 function createEntity<T extends object>(
     em: EntityManager | undefined,
     meta: EntityMetadata<T> | undefined,
@@ -152,14 +202,16 @@ function createEntity<T extends object>(
         );
     }
 
-    const values = data as Record<string, unknown>;
+    const pk = primaryKeyOf(data, meta);
 
-    if (isOnlyPk(values, meta)) {
-        const pkNames = meta.primaryKeys as string[];
-        const pk = pkNames.length === 1 ? values[pkNames[0]!] : pkNames.map(key => values[key]);
-
+    if (pk !== undefined && isOnlyPk(data as Record<string, unknown>, meta)) {
         return em.getReference(meta.class, pk as never) as T;
     }
+
+    // `em.create` merges the data into a known entity without marking it as changed, so nothing would be written.
+    const known = pk === undefined ? undefined : em.getUnitOfWork(false).getById<object>(meta.class, pk as never);
+
+    if (known) return em.assign(known, data as never, { ignoreUndefined: true }) as T;
 
     return em.create(meta.class, data as never) as T;
 }
@@ -220,25 +272,29 @@ export function mergeCollection<F extends AnyCollection | null | undefined = any
         }
 
         const toItem = collectionItemFactory<F>(collection, options, where);
-        const mergeItem = (options.mergeItem ?? assignDefined) as unknown as MergeEntityFn<object>;
-        const pk = options.pk;
+        const { em } = managedContext(collection.owner);
+        const meta = collection.property.targetMeta;
+        const mergeItem = (options.mergeItem ?? assignMatched(meta, em)) as unknown as MergeEntityFn<object>;
+        const keyOf = (item: Record<string, unknown>) => comparableKey(item[options.pk], options.pk, meta, em);
 
         const byPk = new Map<unknown, object>();
 
         for (const item of collection.getItems() as Record<string, unknown>[]) {
-            if (item[pk] !== undefined && item[pk] !== null) byPk.set(item[pk], item);
+            const key = keyOf(item);
+
+            if (key !== undefined) byPk.set(key, item);
         }
 
         for (const incoming of sourceItems<CollectionItemOf<F>>(source) as Record<string, unknown>[]) {
-            const key = incoming[pk];
-            const current = key === undefined || key === null ? undefined : byPk.get(key);
+            const key = keyOf(incoming);
+            const current = key === undefined ? undefined : byPk.get(key);
 
             if (!current) {
                 const created = toItem(incoming as DeepPartial<CollectionItemOf<F>>) as object;
 
                 collection.add(created);
 
-                if (key !== undefined && key !== null) byPk.set(key, created);
+                if (key !== undefined) byPk.set(key, created);
 
                 continue;
             }
@@ -276,17 +332,20 @@ export function concatCollection<F extends AnyCollection | null | undefined = an
         const collection = requireCollection(target, where);
         const toItem = collectionItemFactory<F>(collection, options, where);
         const field = options.deduplicateBy;
+        const { em } = managedContext(collection.owner);
+        const keyOf = (item: Record<string, unknown>) =>
+            field ? comparableKey(item[field], field, collection.property.targetMeta, em) : undefined;
 
         const known = new Set<unknown>();
 
         if (field) {
-            for (const item of collection.getItems(false) as Record<string, unknown>[]) known.add(item[field]);
+            for (const item of collection.getItems(false) as Record<string, unknown>[]) known.add(keyOf(item));
         }
 
         for (const incoming of sourceItems<CollectionItemOf<F>>(source) as Record<string, unknown>[]) {
-            const key = field ? incoming[field] : undefined;
+            const key = keyOf(incoming);
 
-            if (field && key !== undefined && key !== null) {
+            if (key !== undefined) {
                 if (known.has(key)) continue;
 
                 known.add(key);
@@ -303,6 +362,8 @@ export function concatCollection<F extends AnyCollection | null | undefined = an
  * `customFn` for `Collection` fields that replaces every collection item with items from `source`
  * (`Collection.set`). Removed items are only detached from the collection; `orphanRemoval` removes them.
  *
+ * A `source` collection that is not loaded has unknown items, so the current ones are kept.
+ *
  * @publicApi
  */
 export function replaceCollection<F extends AnyCollection | null | undefined = any>(
@@ -313,6 +374,15 @@ export function replaceCollection<F extends AnyCollection | null | undefined = a
     return (target: F | undefined, source: DeepPartial<F>): F => {
         const collection = requireCollection(target, where);
         const toItem = collectionItemFactory<F>(collection, options, where);
+
+        if (Collection.isCollection(source) && !source.isInitialized()) {
+            if (!source.isDirty()) return target as F;
+
+            throw new Error(
+                `${where}: the source collection '${String(collection.property.name)}' has pending changes but is not ` +
+                    "loaded, so its items are unknown. Load it with `relations`.",
+            );
+        }
 
         collection.set(
             sourceItems<CollectionItemOf<F>>(source).map(item => toItem(item as DeepPartial<CollectionItemOf<F>>)),
@@ -332,10 +402,12 @@ function referenceOfSource<T extends object>(source: unknown): Reference<T> | un
 
 /** Whether `data` points to the same entity as `entity`: none of its primary keys differs from the entity's keys. */
 function pointsToSameEntity(entity: object, data: Record<string, unknown>, meta: EntityMetadata): boolean {
-    return (meta.primaryKeys as string[]).every(key => {
-        const value = data[key];
+    const { em } = managedContext(entity);
 
-        return value === undefined || value === null || value === (entity as Record<string, unknown>)[key];
+    return (meta.primaryKeys as string[]).every(key => {
+        const value = comparableKey(data[key], key, meta, em);
+
+        return value === undefined || value === comparableKey((entity as Record<string, unknown>)[key], key, meta, em);
     });
 }
 
@@ -344,7 +416,18 @@ function isOnlyPk(data: Record<string, unknown>, meta: EntityMetadata): boolean 
     const pkNames = meta.primaryKeys as string[];
     const keys = Object.keys(data).filter(key => data[key] !== undefined);
 
-    return keys.length > 0 && keys.every(key => pkNames.includes(key)) && pkNames.every(key => data[key] != null);
+    return (
+        keys.length > 0 &&
+        keys.every(key => pkNames.includes(key)) &&
+        meta.getPrimaryProps().every(prop => {
+            const value = data[prop.name];
+
+            if (value === undefined || value === null) return false;
+
+            // A key that is a relation may come as an object, which must also have only its key.
+            return !prop.targetMeta || !Utils.isPlainObject(value) || isOnlyPk(value as any, prop.targetMeta);
+        })
+    );
 }
 
 /**
@@ -376,7 +459,7 @@ export function mergeReference<F extends AnyReference | null | undefined = any>(
         const { em, meta } = managedContext(current);
 
         if (current && meta && pointsToSameEntity(current, data, meta)) {
-            const mergeEntity = (options.mergeEntity ?? assignDefined) as unknown as MergeEntityFn<object>;
+            const mergeEntity = (options.mergeEntity ?? assignMatched(meta, em)) as unknown as MergeEntityFn<object>;
             const merged = mergeEntity(current, data as DeepPartial<object>);
 
             return (merged === current ? target : Reference.create(merged as object)) as unknown as F;
@@ -420,12 +503,15 @@ export function replaceReference<F extends AnyReference | null | undefined = any
 /**
  * `customFn` for `ScalarReference` fields (`ScalarRef<V>`, `lazy` columns with `ref: true`): writes the value from
  * `source` (the value itself or another `ScalarReference`) into the current wrapper instead of replacing the wrapper
- * with the raw value, which would lose lazy loading.
+ * with the raw value, which would lose lazy loading. A `source` wrapper that is not loaded has an unknown value, so the
+ * current one is kept.
  *
  * @publicApi
  */
 export function replaceScalarReference<F extends ScalarReference<any> | null | undefined = any>() {
     return (target: F | undefined, source: DeepPartial<F>): F => {
+        if (ScalarReference.isScalarReference(source) && !source.isInitialized()) return target as F;
+
         const value = ScalarReference.isScalarReference(source) ? source.unwrap() : source;
 
         if (target) {
