@@ -34,6 +34,7 @@ All notable changes to this project will be documented in this file.
 - The merge helpers now recognize a primary key that is a foreign key, a custom type or a `Date`. The changes were lost or failed with a duplicate key, and an object with only such a key failed instead of becoming a reference
 - Errors raised when a transaction begins or commits are now converted into `VSRepoAdapterError`: a `DEFERRED` foreign key, a serialization failure on commit or a refused connection. They arrived as the raw driver error
 - More driver errors now have their own code instead of `UNKNOWN`: `VALUE_TOO_LONG` for a text longer than the column, `LOCK_TIMEOUT` for `NOWAIT` on a locked row (PostgreSQL and MySQL), `NOT_NULL_VIOLATION` for an update to `null` on Oracle and `CONNECTION_FAILED` for a refused connection or an unknown host
+- A `TimeoutError` from your own code (e.g. a `fetch` with `AbortSignal.timeout()` inside a transaction) is now returned untouched. It was converted into a `VSRepoAdapterError` with `TIMEOUT`, as if the database had timed out
 
 ## [Unreleased] (Português)
 
@@ -63,6 +64,7 @@ All notable changes to this project will be documented in this file.
 - Os helpers de merge agora reconhecem uma chave primária que é FK, custom type ou `Date`. As alterações se perdiam ou falhavam por chave duplicada, e um objeto só com essa chave falhava em vez de virar uma referência
 - Os erros ao abrir uma transação ou ao dar commit agora são convertidos em `VSRepoAdapterError`: uma chave estrangeira `DEFERRED`, uma falha de serialização no commit ou uma conexão recusada. Eles chegavam como o erro cru do driver
 - Mais erros do driver agora têm um código próprio em vez de `UNKNOWN`: `VALUE_TOO_LONG` para um texto maior que a coluna, `LOCK_TIMEOUT` para `NOWAIT` numa linha travada (PostgreSQL e MySQL), `NOT_NULL_VIOLATION` para um update com `null` no Oracle e `CONNECTION_FAILED` para uma conexão recusada ou um host inexistente
+- Um `TimeoutError` do seu código (ex: um `fetch` com `AbortSignal.timeout()` dentro de uma transação) agora é devolvido intacto. Ele era convertido em `VSRepoAdapterError` com `TIMEOUT`, como se o banco tivesse demorado
 
 ---
 

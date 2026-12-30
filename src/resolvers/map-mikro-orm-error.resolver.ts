@@ -151,6 +151,7 @@ function mapOrmError(error: ValidationError, operation: string): VSRepoAdapterEr
  *
  * Quando o `signal` do timeout da transação já abortou, um erro que seria `UNKNOWN` vira `TIMEOUT`: o MikroORM
  * rejeita a query abortada com um `DriverException` genérico, que não guarda o motivo do abort.
+ * Por isso, um `TimeoutError` cru só pode ser do usuário (ex: um `fetch` com `AbortSignal.timeout()`) e segue intacto.
  */
 export function mapMikroOrmError(error: unknown, operation: string, signal?: AbortSignal): unknown {
     const mapped = mapWithoutSignal(error, operation);
@@ -172,11 +173,6 @@ function mapWithoutSignal(error: unknown, operation: string): unknown {
     if (error instanceof DriverException) return mapDriverError(error, operation);
 
     if (error instanceof ValidationError) return mapOrmError(error, operation);
-
-    // `AbortSignal.timeout()` (usado no `timeoutMs` das transações) rejeita com um `DOMException` `TimeoutError`.
-    if (error instanceof DOMException && error.name === "TimeoutError") {
-        return new VSRepoAdapterError(`'${operation}' timed out`, AdapterErrorCode.TIMEOUT, error);
-    }
 
     return error;
 }

@@ -321,7 +321,7 @@ describe("detachDbClient", () => {
     });
 });
 
-describe("erros do BEGIN e do COMMIT", () => {
+describe("erros nas transações", () => {
     class Author {
         id!: number;
     }
@@ -446,5 +446,53 @@ describe("erros do BEGIN e do COMMIT", () => {
         );
 
         expect(error).toBe(original);
+    });
+
+    it("deve devolver intacto um TimeoutError do usuário, com e sem timeoutMs", async () => {
+        const original = new DOMException("The operation timed out", "TimeoutError");
+
+        for (const timeoutMs of [undefined, 5000]) {
+            const error = await errorOf(
+                repo().runInTransaction(
+                    async () => {
+                        throw original;
+                    },
+                    { timeoutMs },
+                ),
+            );
+
+            expect(error).toBe(original);
+        }
+    });
+
+    it("deve devolver intacto um TimeoutError de um hook do usuário", async () => {
+        const original = new DOMException("The operation timed out", "TimeoutError");
+        const em = orm.em.fork({ freshEventManager: true });
+        em.getEventManager().registerSubscriber({
+            beforeCreate: () => {
+                throw original;
+            },
+        });
+
+        expect(await errorOf(new VSRepoMikroOrmAdapter<Book>(em, { entity: Book }).create({ title: "a" }))).toBe(
+            original,
+        );
+    });
+
+    it("deve converter em TIMEOUT a query abortada pelo timeoutMs", async () => {
+        const adapter = repo();
+
+        const error = await errorOf(
+            adapter.runInTransaction(
+                async tx => {
+                    await new Promise(resolve => setTimeout(resolve, 60));
+                    await adapter.count({}, { db: tx });
+                },
+                { timeoutMs: 20 },
+            ),
+        );
+
+        expect(error).toBeInstanceOf(VSRepoAdapterError);
+        expect(error.code).toBe(AdapterErrorCode.TIMEOUT);
     });
 });

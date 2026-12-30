@@ -140,17 +140,6 @@ describe("mapMikroOrmError", () => {
         });
     });
 
-    describe("timeout", () => {
-        it("DOMException TimeoutError (AbortSignal.timeout) -> TIMEOUT", () => {
-            const original = new DOMException("The operation timed out", "TimeoutError");
-
-            const mapped = mapMikroOrmError(original, "runInTransaction") as VSRepoAdapterError;
-
-            expect(mapped.code).toBe(AdapterErrorCode.TIMEOUT);
-            expect(mapped.originalError).toBe(original);
-        });
-    });
-
     describe("signal do timeout da transação", () => {
         const aborted = () => {
             const controller = new AbortController();
@@ -204,6 +193,13 @@ describe("mapMikroOrmError", () => {
     });
 
     describe("passthrough", () => {
+        it("devolve intacto um TimeoutError do usuário (ex: um fetch com AbortSignal.timeout)", () => {
+            const error = new DOMException("The operation timed out", "TimeoutError");
+
+            expect(mapMikroOrmError(error, "runInTransaction")).toBe(error);
+            expect(mapMikroOrmError(error, "runInTransaction", AbortSignal.abort())).toBe(error);
+        });
+
         it("não reembrulha um VSRepoAdapterError", () => {
             const error = new VSRepoAdapterError("x", AdapterErrorCode.NOT_FOUND, null);
 
