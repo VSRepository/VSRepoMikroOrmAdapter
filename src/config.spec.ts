@@ -763,6 +763,47 @@ describe("compatibilidade com Oracle", () => {
         author?: Author | null;
     }
 
+    class Geo {
+        lat?: number | null;
+        lng?: number | null;
+    }
+
+    class Address {
+        street?: string | null;
+        city?: string | null;
+        geo?: Geo | null;
+    }
+
+    class Shop {
+        id!: number;
+        address?: Address | null;
+        extra?: Address | null;
+    }
+
+    const optional = { type: "string", nullable: true } as const;
+    const GeoSchema = new EntitySchema<Geo>({
+        class: Geo,
+        embeddable: true,
+        properties: { lat: { type: "number", nullable: true }, lng: { type: "number", nullable: true } },
+    });
+    const AddressSchema = new EntitySchema<Address>({
+        class: Address,
+        embeddable: true,
+        properties: {
+            street: optional,
+            city: optional,
+            geo: { kind: "embedded", entity: () => Geo, nullable: true },
+        },
+    });
+    const ShopSchema = new EntitySchema<Shop>({
+        class: Shop,
+        properties: {
+            id: { type: "number", primary: true },
+            address: { kind: "embedded", entity: () => Address, nullable: true },
+            extra: { kind: "embedded", entity: () => Address, nullable: true, object: true },
+        },
+    });
+
     const AuthorSchema = new EntitySchema<Author>({
         class: Author,
         properties: {
@@ -832,7 +873,7 @@ describe("compatibilidade com Oracle", () => {
     beforeAll(async () => {
         orm = await MikroORM.init({
             dbName: ":memory:",
-            entities: [AuthorSchema, BookSchema],
+            entities: [AuthorSchema, BookSchema, GeoSchema, AddressSchema, ShopSchema],
             allowGlobalContext: true,
         });
         await orm.schema.refresh();
@@ -879,6 +920,65 @@ describe("compatibilidade com Oracle", () => {
                 ];
 
                 expect(normalize(repo("oracledb"), input)).toBe(input);
+            });
+
+            describe("with inline embeddables", () => {
+                const isDefault = (value: unknown) => value instanceof RawQueryFragment;
+                /** Shows `DEFAULT` in place of the raw fragment. */
+                const readable = (value: any): any =>
+                    isDefault(value)
+                        ? "DEFAULT"
+                        : value && typeof value === "object" && !Array.isArray(value)
+                          ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, readable(item)]))
+                          : value;
+                const fill = (rows: any[]) =>
+                    normalize(
+                        new VSRepoMikroOrmAdapter<any>(orm.em.fork(), { entity: Shop, provider: "oracledb" }),
+                        rows,
+                    ).map(readable);
+
+                it("should fill the columns that only another row has", () => {
+                    expect(fill([{ address: { street: "s1" } }, { address: { street: "s2", city: "c2" } }])).toEqual([
+                        { address: { street: "s1", city: "DEFAULT" } },
+                        { address: { street: "s2", city: "c2" } },
+                    ]);
+                });
+
+                it("should fill a missing embeddable with DEFAULT and a null one with null", () => {
+                    const geo = { lat: null, lng: null };
+
+                    expect(fill([{ id: 1 }, { id: 2, address: null }, { id: 3, address: { city: "c" } }])).toEqual([
+                        {
+                            id: 1,
+                            address: { street: "DEFAULT", city: "DEFAULT", geo: { lat: "DEFAULT", lng: "DEFAULT" } },
+                        },
+                        { id: 2, address: { street: null, city: null, geo } },
+                        { id: 3, address: { street: "DEFAULT", city: "c", geo: { lat: "DEFAULT", lng: "DEFAULT" } } },
+                    ]);
+                });
+
+                it("should fill a nested embeddable", () => {
+                    expect(fill([{ address: { geo: { lat: 1 } } }, { address: { geo: { lng: 2 } } }])).toEqual([
+                        { address: { geo: { lat: 1, lng: "DEFAULT" } } },
+                        { address: { geo: { lat: "DEFAULT", lng: 2 } } },
+                    ]);
+                });
+
+                it("should fill a missing embeddable stored as JSON with null, as Mikro ORM would write the raw DEFAULT as data", () => {
+                    expect(fill([{ extra: { street: "s" } }, { extra: { city: "c" } }, {}])).toEqual([
+                        { extra: { street: "s" } },
+                        { extra: { city: "c" } },
+                        { extra: null },
+                    ]);
+                });
+
+                it("should not change the given rows", () => {
+                    const input = [{ address: { street: "s1" } }, { address: { city: "c2" } }];
+
+                    fill(input);
+
+                    expect(input).toEqual([{ address: { street: "s1" } }, { address: { city: "c2" } }]);
+                });
             });
 
             it("should not touch a single row or an empty list", () => {

@@ -359,7 +359,7 @@ Isolation levels accepted by `runInTransaction`:
 | Oracle                 | `ReadCommitted`, `Serializable`                                             |
 | SQLite, libSQL, SQL.js | none (an isolation level isn't accepted)                                    |
 
-On Oracle, a batch `INSERT` built by Mikro ORM only keeps the columns of the first row, so `createMany`/`createManyReturning` fill the missing keys of the other rows with `DEFAULT` to avoid losing data silently.
+On Oracle, a batch `INSERT` built by Mikro ORM only keeps the columns of the first row, so `createMany`/`createManyReturning` fill the missing keys of every row with `DEFAULT` (`NULL` for an embedded property stored as JSON) to avoid losing data silently.
 
 ## Transactions
 

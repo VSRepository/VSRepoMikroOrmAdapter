@@ -44,6 +44,8 @@ All notable changes to this project will be documented in this file.
 - `incrementOne`, `decrementOne`, `multiplyOne` and `divideOne` no longer fail on a `ScalarReference` field (`ref: true`)
 - `exists` now sees the pending changes of the `EntityManager`, as `count` already did
 - The given `db` is now enough for `ignoreCase`, the aggregations and the numeric methods when the adapter was created with the global `EntityManager`. They failed with Mikro ORM's global context error
+- On Oracle, `createMany` and `createManyReturning` no longer **lose the columns of an embedded property** that only some of the rows have. An embedded property stored as JSON that is missing in a row is now written as `null`; the adapter used to write an invalid object in it, or to fail if it was an array
+- `adapterOptions.logging` now reaches the write queries of `create`, `save`, `update`, `upsert`, `delete`, `deleteManyReturning` and the numeric `*One` methods. Only their reads received it
 
 ## [Unreleased] (Português)
 
@@ -83,6 +85,8 @@ All notable changes to this project will be documented in this file.
 - `incrementOne`, `decrementOne`, `multiplyOne` e `divideOne` não falham mais em um campo `ScalarReference` (`ref: true`)
 - `exists` agora enxerga as mudanças pendentes no `EntityManager`, como o `count` já fazia
 - O `db` informado agora basta para `ignoreCase`, as agregações e os métodos numéricos quando o adapter foi criado com o `EntityManager` global. Eles falhavam com o erro de contexto global do Mikro ORM
+- No Oracle, `createMany` e `createManyReturning` não **perdem mais as colunas de uma propriedade embutida** que só algumas linhas têm. Uma propriedade embutida guardada como JSON que falte em uma linha agora é gravada como `null`; antes o adapter gravava um objeto inválido nela, ou falhava se fosse um array
+- `adapterOptions.logging` agora chega às queries de escrita de `create`, `save`, `update`, `upsert`, `delete`, `deleteManyReturning` e dos métodos numéricos `*One`. Só as leituras deles o recebiam
 
 ---
 

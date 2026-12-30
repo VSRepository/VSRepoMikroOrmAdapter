@@ -19,6 +19,8 @@ import { MikroOrmConfig, MikroOrmGlobalConfig, MikroOrmLockMode } from "./types/
 import { MikroOrmProvider } from "./types/mikro-orm-provider.type.js";
 import { resolveProvider } from "./resolvers/resolve-provider.resolver.js";
 import { openTransaction, runMikroOrmTransaction } from "./utils/run-transaction.util.js";
+import { definedKeys, fillInsertRows, isInlineEmbedded } from "./utils/fill-insert-rows.util.js";
+import { withLoggerContext } from "./utils/with-logger-context.util.js";
 import { mapMikroOrmError } from "./resolvers/map-mikro-orm-error.resolver.js";
 import { parseMikroOrmWhere, usesIgnoreCaseOrToMany, WhereParserOptions } from "./parsers/where.parser.js";
 import { parseMikroOrmOrderBy } from "./parsers/order-by.parser.js";
@@ -50,6 +52,7 @@ import {
     isRaw,
     LoadStrategy,
     LockMode,
+    LoggingOptions,
     QueryFlag,
     raw,
     ReferenceKind,
@@ -237,28 +240,20 @@ export class VSRepoMikroOrmAdapter<
      * O query builder do Oracle no MikroORM monta as colunas de um `INSERT` em lote só com as chaves da PRIMEIRA linha:
      * as colunas que aparecem apenas nas outras linhas são descartadas em silêncio (ex: `author_id` e `published_at`
      * ficam nulos). Para evitar essa perda de dados, completa cada linha com as chaves que faltam, usando `DEFAULT`
-     * (o mesmo que os outros bancos já fazem), de modo que a primeira linha tenha todas as colunas. Nos demais
-     * bancos as linhas seguem como estão.
+     * (o mesmo que os outros bancos já fazem), de modo que a primeira linha tenha todas as colunas, inclusive as dos
+     * embeddables. Nos demais bancos as linhas seguem como estão.
      */
     private normalizeInsertRows(objs: DeepPartial<Entity>[]): DeepPartial<Entity>[] {
         if (this.provider !== "oracledb" || objs.length < 2) return objs;
 
-        const present = (obj: DeepPartial<Entity>) =>
-            Object.keys(obj as object).filter(key => (obj as Record<string, unknown>)[key] !== undefined);
-        const keys = [...new Set(objs.flatMap(present))];
+        const { properties } = this.entityMetadata;
+        const rows = objs as Record<string, unknown>[];
+        const keys = new Set(rows.flatMap(definedKeys));
+        const hasEmbedded = [...keys].some(key => isInlineEmbedded(properties[key as EntityKey<Entity>]));
 
-        if (objs.every(obj => present(obj).length === keys.length)) return objs;
+        if (!hasEmbedded && rows.every(row => definedKeys(row).length === keys.size)) return objs;
 
-        return objs.map(
-            obj =>
-                Object.fromEntries(
-                    keys.map(key => {
-                        const value = (obj as Record<string, unknown>)[key];
-
-                        return [key, value === undefined ? raw("default") : value];
-                    }),
-                ) as DeepPartial<Entity>,
-        );
+        return fillInsertRows(rows, properties) as DeepPartial<Entity>[];
     }
 
     /** Opções do parser de `where`, usadas tanto no `where` principal quanto no de `relationsOptions`. */
@@ -844,16 +839,21 @@ export class VSRepoMikroOrmAdapter<
         });
     }
 
-    private async runTransactional<R>(em: Em | undefined, fn: (tx: Em) => Promise<R>): Promise<R> {
+    private async runTransactional<R>(
+        em: Em | undefined,
+        scope: Record<string, unknown>,
+        fn: (tx: Em) => Promise<R>,
+    ): Promise<R> {
         const manager = em ?? this.em;
+        const loggerContext = scope.logging as LoggingOptions | undefined;
 
         if (manager.isInTransaction()) {
             this.debug(() => ["Reusing an already-active transaction"]);
 
-            return await fn(manager);
+            return await withLoggerContext(manager.getContext(false), loggerContext, () => fn(manager));
         }
 
-        return await openTransaction(manager, fn);
+        return await openTransaction(manager, fn, { loggerContext });
     }
 
     /**
@@ -928,7 +928,7 @@ export class VSRepoMikroOrmAdapter<
         const data = obj as any;
         const pk = primaryKeyOf(data, this.entityMetadata);
 
-        return await this.runTransactional(em, async parent => {
+        return await this.runTransactional(em, scope, async parent => {
             const optimistic = await this.prepareOptimistic(parent, resolved.optimistic);
 
             return await this.writeThenRead(
@@ -969,7 +969,7 @@ export class VSRepoMikroOrmAdapter<
             const resolved = resolveAdapterOptions(options?.adapterOptions, "writeMany");
             const scope = pickScopeOptions(options?.adapterOptions);
 
-            return await this.runTransactional(options?.db, async tx => {
+            return await this.runTransactional(options?.db, scope, async tx => {
                 this.debug(() => [`Saving ${objs.length} record(s) individually inside a transaction`]);
 
                 const saved: Entity[] = [];
@@ -988,7 +988,7 @@ export class VSRepoMikroOrmAdapter<
             const read = this.resolveRead(options);
             const scope = pickScopeOptions(options?.adapterOptions);
 
-            return await this.runTransactional(options?.db, async parent =>
+            return await this.runTransactional(options?.db, scope, async parent =>
                 this.writeThenRead(
                     parent,
                     read,
@@ -1055,7 +1055,7 @@ export class VSRepoMikroOrmAdapter<
             const scope = pickScopeOptions(options?.adapterOptions);
             const insertRows = this.normalizeInsertRows(objs);
 
-            return await this.runTransactional(options?.db, async tx => {
+            return await this.runTransactional(options?.db, scope, async tx => {
                 let pks: unknown[];
 
                 if (options?.ignoreConflicts) {
@@ -1108,8 +1108,9 @@ export class VSRepoMikroOrmAdapter<
             const read = this.resolveRead(options);
             const mikroWhere = this.parseWhere(where);
             const { find, optimistic } = resolveAdapterOptions(options?.adapterOptions, "write");
+            const scope = pickScopeOptions(options?.adapterOptions);
 
-            return await this.runTransactional(options?.db, async tx => {
+            return await this.runTransactional(options?.db, scope, async tx => {
                 const entity = await this.findFirst(tx, mikroWhere, {
                     operation: "delete",
                     read,
@@ -1166,13 +1167,14 @@ export class VSRepoMikroOrmAdapter<
         return await this.withErrorMapping("deleteManyReturning", async () => {
             const mikroWhere = this.parseWhere(where);
             const { find } = resolveAdapterOptions(options?.adapterOptions, "writeMany");
+            const scope = pickScopeOptions(options?.adapterOptions);
             const findOptions = {
                 lockMode: this.manyReturningLockMode,
                 ...(this.resolveRead(options) as any),
                 ...find,
             };
 
-            return await this.runTransactional(options?.db, async tx => {
+            return await this.runTransactional(options?.db, scope, async tx => {
                 this.debug(() => [
                     `Resolved find args for deleteManyReturning (lockMode: ${findOptions.lockMode}):`,
                     {
@@ -1205,7 +1207,7 @@ export class VSRepoMikroOrmAdapter<
             const { find, optimistic } = resolveAdapterOptions(options?.adapterOptions, "write");
             const scope = pickScopeOptions(options?.adapterOptions);
 
-            return await this.runTransactional(options?.db, async parent => {
+            return await this.runTransactional(options?.db, scope, async parent => {
                 const check = await this.prepareOptimistic(parent, optimistic);
 
                 return await this.writeThenRead(
@@ -1333,7 +1335,7 @@ export class VSRepoMikroOrmAdapter<
             const read = this.resolveRead(options);
             const update = data();
 
-            return await this.runTransactional(options?.db, async tx => {
+            return await this.runTransactional(options?.db, scope, async tx => {
                 // O `nativeUpdate` não passa pelo identity map e a leitura final usa `refresh`, que sobrescreve os campos
                 // relidos. Persistir antes evita descartar em silêncio uma alteração que o usuário ainda não persistiu.
                 await tx.flush();
@@ -1406,7 +1408,7 @@ export class VSRepoMikroOrmAdapter<
             const { find, optimistic } = resolveAdapterOptions(options?.adapterOptions, "write");
             const scope = pickScopeOptions(options?.adapterOptions);
 
-            return await this.runTransactional(options?.db, async parent => {
+            return await this.runTransactional(options?.db, scope, async parent => {
                 const check = await this.prepareOptimistic(parent, optimistic);
 
                 return await this.writeThenRead(
@@ -1457,7 +1459,7 @@ export class VSRepoMikroOrmAdapter<
             const { find, optimistic } = resolveAdapterOptions(options?.adapterOptions, "write");
             const scope = pickScopeOptions(options?.adapterOptions);
 
-            return await this.runTransactional(options?.db, async parent => {
+            return await this.runTransactional(options?.db, scope, async parent => {
                 const check = await this.prepareOptimistic(parent, optimistic);
 
                 return await this.writeThenRead(

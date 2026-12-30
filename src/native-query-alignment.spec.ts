@@ -420,3 +420,127 @@ describe("aggregations with relations", () => {
         expect(queries[0]).not.toMatch(/distinct|\(select/);
     });
 });
+
+describe("adapterOptions.logging on the writes", () => {
+    let orm: MikroORM;
+    const logs: string[] = [];
+
+    const label = (name: string) => ({ adapterOptions: { logging: { label: name } } });
+    const repo = (em = orm.em.fork()) => new VSRepoMikroOrmAdapter<Team>(em, { entity: Team });
+    const writes = () => logs.splice(0).filter(log => /insert|update|delete/.test(log));
+
+    beforeAll(async () => {
+        orm = await MikroORM.init({
+            dbName: ":memory:",
+            entities: [TeamSchema],
+            logger: message => logs.push(message),
+            debug: ["query"],
+            colors: false,
+        });
+    });
+
+    afterAll(async () => {
+        await orm.close();
+    });
+
+    beforeEach(async () => {
+        await orm.schema.refresh();
+        await orm.em.fork().insertMany(Team, [
+            { id: 1, name: "Red" },
+            { id: 2, name: "Blue" },
+        ]);
+        logs.length = 0;
+    });
+
+    const cases: [string, (repo: VSRepoMikroOrmAdapter<Team>, options: any) => Promise<unknown>][] = [
+        ["create", (r, o) => r.create({ id: 3, name: "x" }, o)],
+        ["create with select", (r, o) => r.create({ id: 3, name: "x" }, { ...o, select: { id: true } })],
+        ["createMany", (r, o) => r.createMany([{ id: 3, name: "x" }], o)],
+        ["createManyReturning", (r, o) => r.createManyReturning([{ id: 3, name: "x" }], o)],
+        ["save", (r, o) => r.save({ id: 1, name: "x" }, o)],
+        ["saveMany", (r, o) => r.saveMany([{ id: 1, name: "x" }], o)],
+        ["update", (r, o) => r.update({ id: 1 }, { name: "x" }, o)],
+        ["updateMany", (r, o) => r.updateMany({ id: 1 }, { name: "x" }, o)],
+        ["updateManyReturning", (r, o) => r.updateManyReturning({ id: 1 }, { name: "x" }, o)],
+        ["upsert", (r, o) => r.upsert({ id: 1 }, { name: "x" }, { name: "x" }, o)],
+        ["delete", (r, o) => r.delete({ id: 1 }, o)],
+        ["deleteManyReturning", (r, o) => r.deleteManyReturning({ id: 1 }, o)],
+        ["incrementOne", (r, o) => r.incrementOne("id", 5, { id: 2 }, o).catch(() => undefined)],
+    ];
+
+    it.each(cases)("should reach the write of %s", async (_case, run) => {
+        await run(repo(), label("LBL"));
+
+        const own = writes();
+
+        expect(own.length).toBeGreaterThan(0);
+        expect(own.every(log => log.includes("LBL"))).toBe(true);
+
+        // The same inside a transaction of the user, whose own writes don't get the label.
+        await orm.schema.refresh();
+        await orm.em.fork().insertMany(Team, [
+            { id: 1, name: "Red" },
+            { id: 2, name: "Blue" },
+        ]);
+        logs.length = 0;
+
+        await repo().runInTransaction(async tx => {
+            await run(repo(), { db: tx, ...label("LBL") });
+
+            const inside = writes();
+
+            expect(inside.length).toBeGreaterThan(0);
+            expect(inside.every(log => log.includes("LBL"))).toBe(true);
+
+            await repo().create({ id: 9, name: "y" }, { db: tx });
+
+            expect(writes().some(log => log.includes("LBL"))).toBe(false);
+        });
+    });
+
+    it("should not keep a label after parallel writes in the same transaction", async () => {
+        await repo().runInTransaction(async tx => {
+            tx.setLoggerContext({ label: "USER" });
+
+            await Promise.all([
+                repo().update({ id: 1 }, { name: "a" }, { db: tx, ...label("ONE") }),
+                repo().update({ id: 2 }, { name: "b" }, { db: tx, ...label("TWO") }),
+            ]);
+
+            expect(tx.getLoggerContext()).toEqual({ label: "USER" });
+        });
+    });
+
+    it("should not keep a label when the global EntityManager and the transaction are used in parallel", async () => {
+        const global = repo(orm.em as any);
+
+        await orm.em.transactional(async tx => {
+            tx.setLoggerContext({ label: "USER" });
+
+            await Promise.all([
+                global.update({ id: 1 }, { name: "a" }, { db: orm.em as any, ...label("ONE") }),
+                // Longer than the first one, so it ends last.
+                global.saveMany(
+                    [
+                        { id: 2, name: "b" },
+                        { id: 3, name: "c" },
+                        { id: 4, name: "d" },
+                    ],
+                    { db: tx, ...label("TWO") },
+                ),
+            ]);
+
+            expect(tx.getLoggerContext()).toEqual({ label: "USER" });
+        });
+    });
+
+    it("should not keep the label after a write that fails", async () => {
+        await repo().runInTransaction(async tx => {
+            await repo()
+                .update({ id: 99 }, { name: "a" }, { db: tx, ...label("LBL") })
+                .catch(() => undefined);
+
+            expect(tx.getLoggerContext()).toEqual({});
+        });
+    });
+});
