@@ -18,7 +18,7 @@ import {
 import { MikroOrmConfig, MikroOrmGlobalConfig, MikroOrmLockMode } from "./types/mikro-orm-config.type.js";
 import { MikroOrmProvider } from "./types/mikro-orm-provider.type.js";
 import { resolveProvider } from "./resolvers/resolve-provider.resolver.js";
-import { runMikroOrmTransaction } from "./utils/run-transaction.util.js";
+import { openTransaction, runMikroOrmTransaction } from "./utils/run-transaction.util.js";
 import { mapMikroOrmError } from "./resolvers/map-mikro-orm-error.resolver.js";
 import { parseMikroOrmWhere, usesIgnoreCaseOrToMany, WhereParserOptions } from "./parsers/where.parser.js";
 import { parseMikroOrmOrderBy } from "./parsers/order-by.parser.js";
@@ -850,7 +850,7 @@ export class VSRepoMikroOrmAdapter<
             return await fn(manager);
         }
 
-        return await manager.transactional(fn);
+        return await openTransaction(manager, fn);
     }
 
     /**

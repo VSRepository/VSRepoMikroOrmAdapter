@@ -56,9 +56,34 @@ const DRIVER_ERROR_CODE_MAP: ReadonlyArray<readonly [abstract new (...args: any[
     [ReadOnlyException, AdapterErrorCode.ACCESS_DENIED],
 ];
 
+/** Erros que o `ExceptionConverter` do Mikro ORM deixa como `DriverException` genérico, pelo código do driver. */
+const DRIVER_CODE_FALLBACK: Readonly<Record<string, AdapterErrorCode>> = {
+    // `NOWAIT` numa linha travada
+    "55P03": AdapterErrorCode.LOCK_TIMEOUT, // PostgreSQL
+    ER_LOCK_NOWAIT: AdapterErrorCode.LOCK_TIMEOUT, // MySQL
+
+    // `NULL` num `UPDATE`: o Mikro ORM só reconhece o do `INSERT`
+    "ORA-01407": AdapterErrorCode.NOT_NULL_VIOLATION,
+
+    // Texto maior que a coluna
+    "22001": AdapterErrorCode.VALUE_TOO_LONG, // PostgreSQL
+    ER_DATA_TOO_LONG: AdapterErrorCode.VALUE_TOO_LONG, // MySQL e MariaDB
+    "ORA-12899": AdapterErrorCode.VALUE_TOO_LONG, // Oracle
+    "2628": AdapterErrorCode.VALUE_TOO_LONG, // SQL Server
+    "8152": AdapterErrorCode.VALUE_TOO_LONG, // SQL Server até o 2017
+
+    // Conexão recusada e host inexistente
+    ECONNREFUSED: AdapterErrorCode.CONNECTION_FAILED,
+    ENOTFOUND: AdapterErrorCode.CONNECTION_FAILED,
+    "NJS-503": AdapterErrorCode.CONNECTION_FAILED, // Oracle
+    "NJS-530": AdapterErrorCode.CONNECTION_FAILED, // Oracle
+};
+
 function mapDriverError(error: DriverException, operation: string): VSRepoAdapterError {
     const match = DRIVER_ERROR_CODE_MAP.find(([errorClass]) => error instanceof errorClass);
-    const code = match?.[1] ?? AdapterErrorCode.UNKNOWN;
+    // No SQL Server o `code` é sempre `EREQUEST`: quem identifica o erro é o `number`.
+    const nativeCode = String((error as { number?: number }).number ?? error.code);
+    const code = match?.[1] ?? DRIVER_CODE_FALLBACK[nativeCode] ?? AdapterErrorCode.UNKNOWN;
     const driverCode = error.code ?? (error.errno !== undefined ? String(error.errno) : undefined);
 
     return new VSRepoAdapterError(

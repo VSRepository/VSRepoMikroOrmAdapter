@@ -1639,6 +1639,40 @@ export function defineAdapterIntegrationSuite(config: AdapterIntegrationConfig):
                 );
             });
 
+            it("should map a required value updated to null to NOT_NULL_VIOLATION", async () => {
+                expect(await codeOf(books().updateMany({ title: "Gamma" }, { title: null as any }))).toBe(
+                    AdapterErrorCode.NOT_NULL_VIOLATION,
+                );
+            });
+
+            // SQLite ignores the length of the column.
+            it.skipIf(config.provider === "sqlite")(
+                "should map a text longer than the column to VALUE_TOO_LONG",
+                async () => {
+                    expect(await codeOf(books().updateMany({ title: "Gamma" }, { title: "x".repeat(201) }))).toBe(
+                        AdapterErrorCode.VALUE_TOO_LONG,
+                    );
+                },
+            );
+
+            it.skipIf(!capabilities.rowLockVariants || !capabilities.isolatedReadsDuringTransaction)(
+                "should map a NOWAIT on a locked row to LOCK_TIMEOUT",
+                async () => {
+                    const read = (tx: SqlEntityManager, lockMode: LockMode) =>
+                        books().findMany({ title: "Gamma" }, { db: tx, adapterOptions: { lockMode } });
+
+                    const code = await books().runInTransaction(async tx => {
+                        await read(tx, LockMode.PESSIMISTIC_WRITE);
+
+                        return await codeOf(
+                            books().runInTransaction(async other => read(other, LockMode.PESSIMISTIC_WRITE_OR_FAIL)),
+                        );
+                    });
+
+                    expect(code).toBe(AdapterErrorCode.LOCK_TIMEOUT);
+                },
+            );
+
             it("should map a dangling foreign key to FOREIGN_KEY_VIOLATION", async () => {
                 expect(
                     await codeOf(books().createMany([{ title: "Dangling", pages: 1, author: 999_999 as any }])),

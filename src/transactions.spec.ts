@@ -1,4 +1,5 @@
 import { EntitySchema, MikroORM, RequestContext, SqlEntityManager } from "@mikro-orm/sqlite";
+import { AdapterErrorCode, VSRepoAdapterError } from "vsrepo";
 import { VSRepoMikroOrmAdapter } from "./mikro-orm.adapter.js";
 
 describe("transações aninhadas", () => {
@@ -317,5 +318,133 @@ describe("detachDbClient", () => {
 
             expect(await repo().count()).toBe(2);
         });
+    });
+});
+
+describe("erros do BEGIN e do COMMIT", () => {
+    class Author {
+        id!: number;
+    }
+
+    class Book {
+        id!: number;
+        title!: string;
+        author?: Author | null;
+    }
+
+    const AuthorSchema = new EntitySchema<Author>({
+        class: Author,
+        properties: { id: { type: "number", primary: true } },
+    });
+
+    // A FK só é conferida no commit.
+    const BookSchema = new EntitySchema<Book>({
+        class: Book,
+        properties: {
+            id: { type: "number", primary: true },
+            title: { type: "string" },
+            author: { kind: "m:1", entity: () => Author, nullable: true, deferMode: "deferred" as any },
+        },
+    });
+
+    let orm: MikroORM;
+
+    const repo = () => new VSRepoMikroOrmAdapter<Book>(orm.em.fork(), { entity: Book });
+    const orphan = { title: "a", author: 999 as any };
+    const errorOf = (promise: Promise<unknown>) =>
+        promise.then(
+            () => undefined,
+            error => error,
+        );
+
+    /** Um erro do usuário que se parece com um erro de driver. */
+    const userError = () => Object.assign(new Error("user already exists"), { code: "E_BUSINESS" });
+
+    beforeAll(async () => {
+        orm = await MikroORM.init({ dbName: ":memory:", entities: [AuthorSchema, BookSchema] });
+    });
+
+    afterAll(async () => {
+        await orm.close();
+    });
+
+    beforeEach(async () => {
+        await orm.schema.refresh();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it("deve converter o erro do commit na transação que o próprio adapter abre", async () => {
+        const error = await errorOf(repo().create(orphan));
+
+        expect(error).toBeInstanceOf(VSRepoAdapterError);
+        expect(error.code).toBe(AdapterErrorCode.FOREIGN_KEY_VIOLATION);
+        expect(error.message).toContain("'create' failed");
+        expect(await repo().count()).toBe(0);
+    });
+
+    it("deve converter o erro do commit no runInTransaction e no execInTransaction", async () => {
+        const adapter = repo();
+        const errors = [
+            await errorOf(adapter.runInTransaction(async tx => await adapter.create(orphan, { db: tx }))),
+            await errorOf(
+                VSRepoMikroOrmAdapter.execInTransaction(
+                    orm.em.fork(),
+                    async tx => await adapter.create(orphan, { db: tx }),
+                ),
+            ),
+        ];
+
+        for (const error of errors) {
+            expect(error).toBeInstanceOf(VSRepoAdapterError);
+            expect(error.code).toBe(AdapterErrorCode.FOREIGN_KEY_VIOLATION);
+        }
+    });
+
+    it("deve converter o erro ao abrir a transação", async () => {
+        const refused = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", errno: -4078 });
+        vi.spyOn(orm.em.getConnection("write"), "begin").mockRejectedValue(refused);
+
+        const errors = [
+            await errorOf(repo().create({ title: "a" })),
+            await errorOf(repo().runInTransaction(async () => 1)),
+        ];
+
+        for (const error of errors) {
+            expect(error).toBeInstanceOf(VSRepoAdapterError);
+            expect(error.code).toBe(AdapterErrorCode.CONNECTION_FAILED);
+        }
+    });
+
+    it("deve devolver intacto um erro do usuário que tem `code`", async () => {
+        const original = userError();
+
+        const error = await errorOf(
+            repo().runInTransaction(async () => {
+                throw original;
+            }),
+        );
+
+        expect(error).toBe(original);
+    });
+
+    it("deve devolver intacto o erro com `code` de um hook do usuário no flush do fim da transação", async () => {
+        const original = userError();
+        const em = orm.em.fork({ freshEventManager: true });
+        em.getEventManager().registerSubscriber({
+            beforeCreate: () => {
+                throw original;
+            },
+        });
+
+        const error = await errorOf(
+            VSRepoMikroOrmAdapter.execInTransaction(em, async tx => {
+                tx.create(Book, { title: "a" } as any);
+            }),
+        );
+
+        expect(error).toBe(original);
     });
 });

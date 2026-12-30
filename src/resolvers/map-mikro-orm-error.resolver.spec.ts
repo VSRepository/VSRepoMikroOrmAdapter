@@ -73,6 +73,26 @@ describe("mapMikroOrmError", () => {
             expect((mapped as VSRepoAdapterError).originalError).toBe(original);
             expect((mapped as VSRepoAdapterError).message).toContain("'create' failed");
         });
+
+        // O `ExceptionConverter` do MikroORM deixa estes como `DriverException` genérico.
+        it.each<[string, Record<string, unknown>, AdapterErrorCode]>([
+            ["PostgreSQL: NOWAIT", { code: "55P03" }, AdapterErrorCode.LOCK_TIMEOUT],
+            ["MySQL: NOWAIT", { code: "ER_LOCK_NOWAIT", errno: 3572 }, AdapterErrorCode.LOCK_TIMEOUT],
+            ["Oracle: NULL num UPDATE", { code: "ORA-01407", errorNum: 1407 }, AdapterErrorCode.NOT_NULL_VIOLATION],
+            ["PostgreSQL: texto longo", { code: "22001" }, AdapterErrorCode.VALUE_TOO_LONG],
+            ["MySQL: texto longo", { code: "ER_DATA_TOO_LONG", errno: 1406 }, AdapterErrorCode.VALUE_TOO_LONG],
+            ["Oracle: texto longo", { code: "ORA-12899", errorNum: 12899 }, AdapterErrorCode.VALUE_TOO_LONG],
+            ["SQL Server: texto longo", { code: "EREQUEST", number: 2628 }, AdapterErrorCode.VALUE_TOO_LONG],
+            ["SQL Server antigo: texto longo", { code: "EREQUEST", number: 8152 }, AdapterErrorCode.VALUE_TOO_LONG],
+            ["conexão recusada", { code: "ECONNREFUSED", errno: -4078 }, AdapterErrorCode.CONNECTION_FAILED],
+            ["host inexistente", { code: "ENOTFOUND", errno: -3008 }, AdapterErrorCode.CONNECTION_FAILED],
+            ["Oracle: conexão recusada", { code: "NJS-503" }, AdapterErrorCode.CONNECTION_FAILED],
+            ["Oracle: host inexistente", { code: "NJS-530" }, AdapterErrorCode.CONNECTION_FAILED],
+        ])("%s -> reconhecido pelo código do driver", (_name, props, expected) => {
+            const original = new DriverException(Object.assign(new Error("driver failure"), props));
+
+            expect((mapMikroOrmError(original, "update") as VSRepoAdapterError).code).toBe(expected);
+        });
     });
 
     describe("erros do ORM", () => {
