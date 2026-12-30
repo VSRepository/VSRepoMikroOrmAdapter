@@ -1,4 +1,13 @@
-import { Collection, EntityManager, EntitySchema, LockMode, MikroORM } from "@mikro-orm/sqlite";
+import {
+    Collection,
+    EntityManager,
+    EntitySchema,
+    LockMode,
+    MikroORM,
+    raw,
+    ScalarReference,
+    Type,
+} from "@mikro-orm/sqlite";
 import { AdapterErrorCode, VSRepoAdapterError } from "vsrepo";
 import { VSRepoMikroOrmAdapter } from "./mikro-orm.adapter.js";
 
@@ -1564,6 +1573,262 @@ describe("erros", () => {
                 AdapterErrorCode.FIELD_NOT_FOUND,
             );
             expect(await codeOf(repo.sum("nope" as any))).toBe(AdapterErrorCode.FIELD_NOT_FOUND);
+        });
+    });
+});
+
+describe("campos com mapeamento especial", () => {
+    /** Grava com o prefixo `p:`. */
+    class Prefixed extends Type<string, string> {
+        override convertToDatabaseValue(value: string) {
+            return value == null ? value : `p:${value}`;
+        }
+        override convertToJSValue(value: string) {
+            return value == null ? value : value.replace(/^p:/, "");
+        }
+        override getColumnType() {
+            return "varchar(50)";
+        }
+    }
+
+    class Animal {
+        id!: number;
+        name!: string;
+    }
+    class Dog extends Animal {
+        breed!: string;
+        owner?: Person | null;
+    }
+    class Person {
+        id!: number;
+        first!: string;
+        last!: string;
+        initials?: string;
+        quotedInitials?: string;
+        code?: string | null;
+        stock?: any;
+        profile?: Profile | null;
+        dog?: Dog | null;
+    }
+    class Profile {
+        person!: Person;
+        bio!: string;
+    }
+    class Coupon {
+        code!: string;
+        uses!: number;
+    }
+    class CouponUse {
+        coupon!: Coupon;
+        note!: string;
+    }
+
+    const id = { type: "number", primary: true } as const;
+    const str = { type: "string" } as const;
+    const entities = [
+        new EntitySchema<Animal>({ class: Animal, inheritance: "tpt", properties: { id, name: str } }),
+        new EntitySchema<Dog, Animal>({
+            class: Dog,
+            extends: Animal,
+            properties: { breed: str, owner: { kind: "m:1", entity: () => Person, nullable: true } },
+        }),
+        new EntitySchema<Person>({
+            class: Person,
+            properties: {
+                id,
+                first: str,
+                last: str,
+                initials: { ...str, formula: cols => `substr(${cols.first}, 1, 1) || substr(${cols.last}, 1, 1)` },
+                quotedInitials: {
+                    ...str,
+                    formula: (cols, table) =>
+                        raw(`substr(??, 1, 1) || substr(${table.alias}.last, 1, 1)`, [`${cols.first}`]),
+                },
+                code: { type: Prefixed, nullable: true },
+                stock: { type: "number", ref: true, lazy: true, nullable: true },
+                profile: { kind: "1:1", entity: () => Profile, mappedBy: "person", nullable: true },
+                dog: { kind: "m:1", entity: () => Dog, nullable: true },
+            },
+        }),
+        new EntitySchema<Profile>({
+            class: Profile,
+            properties: { person: { kind: "1:1", entity: () => Person, owner: true, primary: true }, bio: str },
+        }),
+        new EntitySchema<Coupon>({
+            class: Coupon,
+            properties: { code: { type: Prefixed, primary: true }, uses: { type: "number" } },
+        }),
+        new EntitySchema<CouponUse>({
+            class: CouponUse,
+            properties: { coupon: { kind: "1:1", entity: () => Coupon, owner: true, primary: true }, note: str },
+        }),
+    ];
+
+    let orm: MikroORM;
+
+    const repo = <T extends object>(entity: new () => T, em = orm.em.fork()) =>
+        new VSRepoMikroOrmAdapter<T>(em, { entity });
+    const people = async (where: any) =>
+        (await repo(Person).findMany(where, { order: { id: "asc" } })).map(person => person.id);
+    const query = (sql: string) => orm.em.getConnection().execute(sql);
+
+    beforeAll(async () => {
+        orm = await MikroORM.init({ dbName: ":memory:", entities });
+    });
+
+    afterAll(async () => {
+        await orm.close();
+    });
+
+    beforeEach(async () => {
+        await orm.schema.refresh();
+        const em = orm.em.fork();
+
+        em.create(Dog, { id: 1, name: "Rex", breed: "Lab" });
+        em.create(Dog, { id: 2, name: "Bob", breed: "Pug" });
+        const ana = em.create(Person, { id: 1, first: "Ana", last: "Nunes", code: "X", stock: 5, dog: 1 } as any);
+        em.create(Person, { id: 2, first: "Bia", last: "Orta", code: "y", dog: 2 } as any);
+        em.create(Person, { id: 3, first: "Caio", last: "Pires" });
+        em.create(Profile, { person: ana, bio: "a" });
+        em.create(Profile, { person: 2 as any, bio: "b" });
+        em.create(Coupon, { code: "OLD", uses: 1 });
+        em.create(Coupon, { code: "OTHER", uses: 1 });
+        await em.flush();
+    });
+
+    describe("ignoreCase", () => {
+        it.each([
+            ["equals", { equals: "X", ignoreCase: true }, [1]],
+            ["not", { not: "x", ignoreCase: true }, [2]],
+            ["in", { in: ["X", "Y"], ignoreCase: true }, [1, 2]],
+            ["startsWith", { startsWith: "X", ignoreCase: true }, [1]],
+        ])("deve converter o valor com o custom type do campo (%s)", async (_case, code, expected) => {
+            expect(await people({ code })).toEqual(expected);
+        });
+
+        it("deve converter o valor com o custom type também numa relação e no updateMany", async () => {
+            const where = { person: { _with: { code: { equals: "X", ignoreCase: true } } } };
+
+            expect(await repo(Profile).count(where as any)).toBe(1);
+            expect(
+                await repo(Person).updateMany({ code: { equals: "x", ignoreCase: false } } as any, { last: "Z" }),
+            ).toBe(0);
+            expect(
+                await repo(Person).updateMany({ code: { equals: "X", ignoreCase: true } } as any, { last: "Z" }),
+            ).toBe(1);
+        });
+
+        it.each(["initials", "quotedInitials"])("deve filtrar por uma formula (%s)", async field => {
+            const filter = { [field]: { equals: "an", ignoreCase: true } };
+
+            expect(await people(filter)).toEqual([1]);
+            expect(await repo(Profile).count({ person: { _with: filter } } as any)).toBe(1);
+            expect(await repo(Person).updateMany(filter as any, { last: "Z" })).toBe(1);
+        });
+
+        it("deve filtrar por um campo herdado (TPT), na raiz e numa relação", async () => {
+            const filter = { name: { equals: "REX", ignoreCase: true } };
+
+            expect((await repo(Dog).findMany(filter as any)).map(dog => dog.id)).toEqual([1]);
+            expect(await repo(Dog).count({ breed: { equals: "LAB", ignoreCase: true } } as any)).toBe(1);
+            expect(await people({ dog: { _with: filter } })).toEqual([1]);
+        });
+    });
+
+    describe("relação que é a chave primária", () => {
+        const profile = (person: unknown) => ({ profile: { _with: { person } } });
+
+        it("deve filtrar com _with dentro de outra relação", async () => {
+            expect(await people(profile({ _with: { first: "Ana" } }))).toEqual([1]);
+            expect(await people(profile({ _with: {} }))).toEqual([1, 2]);
+            expect(await people({ OR: [profile({ _with: {} }), { id: 3 }] })).toEqual([1, 2, 3]);
+            expect(await people({ NOT: profile({ _with: {} }) })).toEqual([3]);
+        });
+
+        it("deve filtrar com _without dentro de outra relação", async () => {
+            expect(await people(profile({ _without: { first: "Ana" } }))).toEqual([2]);
+            expect(await people(profile({ _without: {} }))).toEqual([]);
+        });
+
+        it("deve filtrar na raiz", async () => {
+            expect(await repo(Profile).count({ person: { _with: { first: "Ana" } } } as any)).toBe(1);
+            expect(await repo(Profile).count({ person: { _with: {} } } as any)).toBe(2);
+            expect(await repo(Profile).count({ person: { _without: { first: "Ana" } } } as any)).toBe(1);
+            expect(await repo(Profile).count({ person: { _without: {} } } as any)).toBe(0);
+        });
+    });
+
+    describe("createManyReturning com ignoreConflicts", () => {
+        it("deve devolver os registros quando a chave primária tem um custom type", async () => {
+            const created = await repo(Coupon).createManyReturning(
+                [
+                    { code: "OLD", uses: 9 },
+                    { code: "NEW", uses: 2 },
+                ],
+                { ignoreConflicts: true },
+            );
+
+            expect(created).toMatchObject([{ code: "NEW", uses: 2 }]);
+        });
+
+        it("deve devolver os registros quando a chave primária é uma FK para uma com custom type", async () => {
+            const created = await repo(CouponUse).createManyReturning([{ coupon: "OLD" as any, note: "a" }], {
+                ignoreConflicts: true,
+            });
+
+            expect(created).toHaveLength(1);
+            expect(created[0]!.coupon.code).toBe("OLD");
+        });
+    });
+
+    describe("updateManyReturning que muda a chave primária", () => {
+        it.each([undefined, { select: { code: true, uses: true } } as const])(
+            "deve devolver o registro (%j)",
+            async options => {
+                const updated = await repo(Coupon).updateManyReturning({ code: "OLD" }, { code: "NEW" }, options);
+
+                expect(updated).toMatchObject([{ code: "NEW", uses: 1 }]);
+                expect(await query("select code from coupon order by code")).toEqual([
+                    { code: "p:NEW" },
+                    { code: "p:OTHER" },
+                ]);
+            },
+        );
+
+        it("deve aceitar uma FK informada como chave ou entidade", async () => {
+            const em = orm.em.fork();
+            await repo(CouponUse).create({ coupon: "OLD" as any, note: "a" });
+
+            for (const coupon of ["OTHER", await em.findOneOrFail(Coupon, { code: "OLD" })]) {
+                const updated = await repo(CouponUse, em).updateManyReturning({ note: "a" }, { coupon } as any);
+
+                expect(updated).toHaveLength(1);
+                expect(updated[0]!.coupon.code).toBe(typeof coupon === "string" ? coupon : coupon.code);
+            }
+        });
+    });
+
+    describe("*One em um campo ScalarReference", () => {
+        it.each([undefined, { select: { id: true, stock: true } }])(
+            "deve gravar e devolver o valor (%j)",
+            async options => {
+                const person = await repo(Person).incrementOne("stock" as any, 3 as never, { id: 1 }, options as any);
+
+                expect(ScalarReference.isScalarReference(person.stock)).toBe(true);
+                expect(person.stock.unwrap()).toBe(8);
+                expect(await query("select stock from person where id = 1")).toEqual([{ stock: 8 }]);
+            },
+        );
+
+        it("deve funcionar com o campo já carregado", async () => {
+            const em = orm.em.fork();
+            const loaded = await em.findOneOrFail(Person, 1, { populate: ["stock"] as any });
+
+            await repo(Person, em).multiplyOne("stock" as any, 2 as never, { id: 1 });
+
+            expect(loaded.stock.unwrap()).toBe(10);
+            await em.flush();
+            expect(await query("select stock from person where id = 1")).toEqual([{ stock: 10 }]);
         });
     });
 });

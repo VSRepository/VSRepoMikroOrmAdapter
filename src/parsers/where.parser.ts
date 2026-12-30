@@ -1,4 +1,4 @@
-import { EntityMetadata, raw, ReferenceKind } from "@mikro-orm/sql";
+import { EntityMetadata, EntityProperty, isRaw, JsonType, raw, ReferenceKind } from "@mikro-orm/sql";
 import { AdapterErrorCode, VSRepoAdapterError, VSRepoWhere } from "vsrepo";
 import { MikroOrmProvider } from "../types/mikro-orm-provider.type.js";
 import { escapeLikePattern } from "../utils/escape-like-pattern.util.js";
@@ -32,14 +32,42 @@ export interface WhereParserOptions {
 const ALIAS_MARKER = "__vsrepo_alias__";
 
 /**
- * Cita o alias com `quoteIdentifier`. O MikroORM entrega no lugar do alias um placeholder (`[::alias::]`) que ele mesmo
- * troca depois pelo alias real, e esse placeholder tem `]`, que o SQL Server escapa (`]]`) e quebra o identificador
- * (`[b0]].[title]`). Por isso cita-se um marcador neutro e só então ele é trocado pelo placeholder.
+ * `lower()` da coluna (ou da formula) de `prop`, para o `ignoreCase`. O MikroORM entrega no lugar do alias um placeholder
+ * (`[::alias::]`) que ele mesmo troca depois pelo alias real, e esse placeholder tem `]`, que o SQL Server escapa (`]]`)
+ * e quebra o identificador (`[b0]].[title]`). Por isso cita-se um marcador neutro e só então ele é trocado pelo placeholder.
  */
-function quoteAlias(alias: string, quoteIdentifier: WhereParserOptions["quoteIdentifier"]): string {
-    if (!quoteIdentifier) return alias;
+function lowerColumn(
+    prop: EntityProperty,
+    meta: EntityMetadata,
+    { quoteIdentifier = id => id, rootAlias }: WhereParserOptions,
+) {
+    const marker = quoteIdentifier(ALIAS_MARKER);
+    const column = prop.fieldNames[0]!;
+    let sql = `${marker}.??`;
+    let params = [column];
 
-    return quoteIdentifier(ALIAS_MARKER).replace(ALIAS_MARKER, () => alias);
+    if (prop.formula) {
+        // Os mesmos argumentos com que o MikroORM chama a formula: as colunas com o alias sem aspas, e a tabela com aspas.
+        const columns = meta.createColumnMappingObject(() => ALIAS_MARKER, marker);
+        const schema = meta.schema === "*" ? undefined : meta.schema;
+        const qualifiedName = schema ? `${schema}.${meta.tableName}` : meta.tableName;
+        const table = { alias: marker, name: meta.tableName, schema, qualifiedName, toString: () => marker };
+        const formula = prop.formula(columns as any, table as any);
+
+        // O `quoteIdentifier` da plataforma também resolve um `raw`, inclusive os parâmetros dele.
+        sql = isRaw(formula) ? quoteIdentifier(formula as any) : formula;
+        params = [];
+    } else if (meta.tptParent && rootAlias !== false) {
+        // Na herança TPT, é pelo nome da coluna no SQL que o MikroORM acha a tabela dela: como parâmetro, ele não a vê.
+        sql = `${marker}.${quoteIdentifier(column)}`;
+        params = [];
+    }
+
+    if (rootAlias === false) {
+        return raw(`lower(${sql.replaceAll(`${marker}.`, "").replaceAll(`${ALIAS_MARKER}.`, "")})`, params);
+    }
+
+    return raw((alias: string) => `lower(${sql.replaceAll(ALIAS_MARKER, () => alias)})`, params);
 }
 
 type Condition = Record<string, unknown>;
@@ -134,9 +162,7 @@ function parseField(
             return;
         }
 
-        const column = prop?.fieldNames?.[0];
-
-        if (!column) {
+        if (!meta || !prop?.fieldNames?.[0]) {
             throw new VSRepoAdapterError(
                 `Property "${field}" not found in the entity, so 'ignoreCase' can't be applied to it.`,
                 AdapterErrorCode.FIELD_NOT_FOUND,
@@ -144,16 +170,21 @@ function parseField(
             );
         }
 
-        const lowered = operands.map(item => raw("lower(?)", [item]));
+        // Dentro de um `raw`, o MikroORM não converte o valor com o custom type do campo.
+        const { customType } = prop;
+        const toDatabase = (item: unknown): unknown =>
+            customType && !(customType instanceof JsonType) && item != null
+                ? customType.convertToDatabaseValue(item, customType.platform!, {
+                      fromQuery: true,
+                      key: op,
+                      mode: "query",
+                  })
+                : item;
+        const lowered = operands.map(item => raw("lower(?)", [toDatabase(item)]));
 
         options.onRootIgnoreCase?.();
 
-        const loweredColumn =
-            options.rootAlias === false
-                ? raw("lower(??)", [column])
-                : raw((alias: string) => `lower(${quoteAlias(alias, options.quoteIdentifier)}.??)`, [column]);
-
-        extras.push({ [loweredColumn]: { [op]: Array.isArray(operand) ? lowered : lowered[0] } });
+        extras.push({ [lowerColumn(prop, meta, options)]: { [op]: Array.isArray(operand) ? lowered : lowered[0] } });
     };
 
     const nested = (operand: unknown): Condition =>
@@ -256,13 +287,18 @@ function parseField(
 
             // Filtro vazio: `_with` = o registro relacionado existe. Com filtro, a existência também é exigida: sem
             // ela, um filtro como `{ deletedAt: null }` bateria com os registros sem relação, já que o `left join`
-            // traz `null` em todas as colunas. Uma propriedade embutida não tem uma coluna própria para checar.
+            // traz `null` em todas as colunas. Uma propriedade embutida não tem uma coluna própria para checar, e uma
+            // relação que é a PK nunca é nula (dentro de outra relação, o Mikro ORM inverteria essa condição).
             case "_with": {
                 const condition = nested(operand);
                 const isEmpty = Object.keys(condition).length === 0;
 
                 if (!isEmpty) extras.push({ [field]: condition });
-                if (isEmpty || prop?.kind !== ReferenceKind.EMBEDDED) extras.push({ [field]: { $ne: null } });
+                if (prop?.primary) {
+                    if (isEmpty) extras.push({ [raw("1 = 1")]: [] });
+                } else if (isEmpty || prop?.kind !== ReferenceKind.EMBEDDED) {
+                    extras.push({ [field]: { $ne: null } });
+                }
                 break;
             }
 

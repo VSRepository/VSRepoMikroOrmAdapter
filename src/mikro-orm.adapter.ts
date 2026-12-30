@@ -47,11 +47,13 @@ import {
     EntityProperty,
     FilterOptions,
     helper,
+    isRaw,
     LoadStrategy,
     LockMode,
     QueryFlag,
     raw,
     ReferenceKind,
+    ScalarReference,
     SqlEntityManager,
     Utils,
 } from "@mikro-orm/sql";
@@ -169,7 +171,8 @@ export class VSRepoMikroOrmAdapter<
 
     private getQuotedColumnName(propertyName: any): string {
         const property = this.entityMetadata.properties[propertyName];
-        const platform = this.em.getPlatform();
+        // Sem passar pelo `this.em`, que valida o contexto mesmo quando a chamada recebeu um `db`.
+        const platform = this.defaultEm.getPlatform();
 
         if (!property) {
             throw new VSRepoAdapterError(
@@ -263,7 +266,7 @@ export class VSRepoMikroOrmAdapter<
         return {
             escapeLikeWildcards: this.escapeLikeWildcards,
             provider: this.provider,
-            quoteIdentifier: identifier => this.em.getPlatform().quoteIdentifier(identifier),
+            quoteIdentifier: identifier => this.defaultEm.getPlatform().quoteIdentifier(identifier),
         };
     }
 
@@ -1071,7 +1074,12 @@ export class VSRepoMikroOrmAdapter<
                         .returning([this.pkName])
                         .execute<any[]>("all");
 
-                    pks = rows.map(row => row[this.pkName]);
+                    // O `returning` do query builder devolve o valor do banco, sem a conversão do custom type.
+                    const { customType } = this.pkProp;
+
+                    pks = rows.map(({ [this.pkName]: pk }) =>
+                        customType ? customType.convertToJSValue(pk, tx.getPlatform()) : pk,
+                    );
                 } else {
                     this.debug(() => [
                         `Inserting ${objs.length} row(s) for createManyReturning (ignoreConflicts: false)`,
@@ -1348,7 +1356,11 @@ export class VSRepoMikroOrmAdapter<
 
                 await tx.nativeUpdate(this.entity, pks, update as any, scope);
 
-                return await this.readByPks(tx, pks, read ?? {}, scope);
+                // Se o `UPDATE` mudou a PK, só pode haver um registro: dois não ficariam com a mesma.
+                const newPk = primaryKeyOf(update, this.entityMetadata);
+                const updatedPks = newPk === undefined || isRaw(newPk) ? pks : [newPk];
+
+                return await this.readByPks(tx, updatedPks, read ?? {}, scope);
             });
         });
     }
@@ -1369,6 +1381,9 @@ export class VSRepoMikroOrmAdapter<
         return await this.withErrorMapping("exists", async () => {
             const em: Em = options?.db ?? this.em;
             const mikroWhere = this.parseWhere(where);
+
+            // O `disableIdentityMap` faz a busca num fork, que não enxerga o que o usuário ainda não persistiu.
+            await em.tryFlush(this.entity, {});
 
             const result = await this.findFirst(em, mikroWhere, {
                 operation: "exists",
@@ -1470,9 +1485,17 @@ export class VSRepoMikroOrmAdapter<
                             throw this.notFound();
                         }
 
-                        entity[field] = raw(`${this.getQuotedColumnName(field)} ${operation} ?`, [value]);
+                        const expression: any = raw(`${this.getQuotedColumnName(field)} ${operation} ?`, [value]);
+                        const current: unknown = entity[field];
+                        const reference = ScalarReference.isScalarReference(current) ? current : undefined;
+
+                        if (reference) reference.set(expression);
+                        else entity[field] = expression;
 
                         await tx.flush();
+
+                        // Sem `RETURNING`, o Mikro ORM não recarrega o valor de um `ScalarReference`.
+                        if (reference && isRaw(reference.unwrap())) await reference.load({ refresh: true });
 
                         return entity;
                     },

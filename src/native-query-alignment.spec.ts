@@ -113,6 +113,47 @@ describe("alignment of the native queries with the EntityManager", () => {
         });
     });
 
+    it("exists should see what the EntityManager has pending, as count does", async () => {
+        const { em, repo } = setup();
+        em.persist(em.create(User, { id: 9, name: "New", age: 1, deleted: false }));
+
+        expect(await repo.exists({ name: "New" })).toBe(true);
+    });
+
+    it("exists should respect FlushMode.COMMIT, as count does", async () => {
+        const em = orm.em.fork({ flushMode: FlushMode.COMMIT });
+        em.persist(em.create(User, { id: 9, name: "New", age: 1, deleted: false }));
+
+        expect(await new VSRepoMikroOrmAdapter<User>(em, { entity: User }).exists({ name: "New" })).toBe(false);
+    });
+
+    describe("db given to an adapter of the global EntityManager", () => {
+        const ana = { name: { equals: "ANA", ignoreCase: true } } as const;
+
+        it.each<[string, (repo: VSRepoMikroOrmAdapter<User>, db: any) => Promise<unknown>]>([
+            ["findMany with ignoreCase", (repo, db) => repo.findMany(ana, { db })],
+            [
+                "relationsOptions with ignoreCase",
+                (repo, db) =>
+                    repo.findMany({}, {
+                        db,
+                        relations: { team: true },
+                        relationsOptions: { team: { where: ana } },
+                    } as any),
+            ],
+            ["updateMany with ignoreCase", (repo, db) => repo.updateMany(ana, { age: 1 }, { db })],
+            ["deleteMany with ignoreCase", (repo, db) => repo.deleteMany(ana, { db })],
+            ["sum", (repo, db) => repo.sum("age", {}, { db })],
+            ["incrementOne", (repo, db) => repo.incrementOne("age", 1, { id: 1 }, { db })],
+            ["incrementMany", (repo, db) => repo.incrementMany("age", 1, {}, { db })],
+            ["incrementManyReturning", (repo, db) => repo.incrementManyReturning("age", 1, {}, { db })],
+        ])("should be enough for %s", async (_case, run) => {
+            const repo = new VSRepoMikroOrmAdapter<User>(orm.em as any, { entity: User });
+
+            await expect(run(repo, orm.em.fork())).resolves.toBeDefined();
+        });
+    });
+
     describe("aggregations", () => {
         it("should apply the default filters", async () => {
             const { repo } = setup();

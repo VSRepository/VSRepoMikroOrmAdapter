@@ -1910,3 +1910,140 @@ describe("optional to-one relations", () => {
         });
     });
 });
+
+describe("select of embedded properties", () => {
+    class Country {
+        id!: number;
+        name!: string;
+        code!: string;
+    }
+    class Location {
+        street!: string;
+        city!: string;
+        country?: Country | null;
+    }
+    class Writer {
+        id!: number;
+        name!: string;
+        location!: Location;
+        extra?: Location | null;
+        places?: Location[];
+        boss?: Writer | null;
+    }
+
+    const str = { type: "string" } as const;
+    let orm: MikroORM;
+
+    const repo = () => new VSRepoMikroOrmAdapter<Writer>(orm.em.fork(), { entity: Writer });
+    const read = async (select: any, relationsOptions?: any) =>
+        wrap((await repo().findOne({ id: 2 }, { select, relationsOptions }))!).toObject();
+
+    beforeAll(async () => {
+        orm = await MikroORM.init({
+            dbName: ":memory:",
+            entities: [
+                new EntitySchema<Country>({
+                    class: Country,
+                    properties: { id: { type: "number", primary: true }, name: str, code: str },
+                }),
+                new EntitySchema<Location>({
+                    class: Location,
+                    embeddable: true,
+                    properties: {
+                        street: str,
+                        city: str,
+                        country: { kind: "m:1", entity: () => Country, nullable: true },
+                    },
+                }),
+                new EntitySchema<Writer>({
+                    class: Writer,
+                    properties: {
+                        id: { type: "number", primary: true },
+                        name: str,
+                        location: { kind: "embedded", entity: () => Location },
+                        extra: { kind: "embedded", entity: () => Location, object: true, nullable: true },
+                        places: { kind: "embedded", entity: () => Location, array: true, nullable: true },
+                        boss: { kind: "m:1", entity: () => Writer, nullable: true },
+                    },
+                }),
+            ],
+        });
+    });
+
+    afterAll(async () => {
+        await orm.close();
+    });
+
+    beforeEach(async () => {
+        await orm.schema.refresh();
+        const em = orm.em.fork();
+        em.create(Country, { id: 1, name: "Brasil", code: "BR" });
+        const location = (city: string) => ({ street: `Rua ${city}`, city });
+        em.create(Writer, { id: 1, name: "Ana", location: { ...location("SP"), country: 1 as any } });
+        em.create(Writer, {
+            id: 2,
+            name: "Bob",
+            location: { ...location("RJ"), country: 1 as any },
+            extra: location("BH"),
+            places: [location("X"), location("Y")],
+            boss: 1 as any,
+        });
+        await em.flush();
+    });
+
+    it("should load only the selected fields", async () => {
+        expect(await read({ name: true, location: { city: true } })).toEqual({
+            id: 2,
+            name: "Bob",
+            location: { city: "RJ" },
+        });
+    });
+
+    it("should load the whole embedded with true or an empty select", async () => {
+        const location = { street: "Rua RJ", city: "RJ", country: 1 };
+
+        expect(await read({ location: true })).toEqual({ id: 2, location });
+        expect(await read({ location: {} })).toEqual({ id: 2, location });
+    });
+
+    it("should load a relation of the embedded", async () => {
+        expect(await read({ location: { country: { name: true } } })).toEqual({
+            id: 2,
+            location: { country: { id: 1, name: "Brasil" } },
+        });
+        expect(await read({ location: { city: true, country: true } })).toEqual({
+            id: 2,
+            location: { city: "RJ", country: { id: 1, name: "Brasil", code: "BR" } },
+        });
+    });
+
+    it("should load the embedded of a relation", async () => {
+        expect(await read({ boss: { location: { city: true } } })).toEqual({
+            id: 2,
+            boss: { id: 1, location: { city: "SP" } },
+        });
+    });
+
+    it("should not lose the data of an embedded stored as JSON", async () => {
+        const [json, array] = [await read({ extra: { city: true } }), await read({ places: { city: true } })] as any[];
+
+        expect(json.extra.city).toBe("BH");
+        expect(array.places.map((place: Location) => place.city)).toEqual(["X", "Y"]);
+    });
+
+    it("should write the other fields correctly after a write with such a select", async () => {
+        const em = orm.em.fork();
+        const adapter = new VSRepoMikroOrmAdapter<Writer>(em, { entity: Writer });
+
+        const updated = await adapter.update({ id: 2 }, { location: { city: "POA" } } as any, {
+            select: { location: { city: true } } as any,
+        });
+
+        expect(updated.location.city).toBe("POA");
+        updated.location.city = "CWB";
+        await em.flush();
+        expect(
+            await orm.em.getConnection().execute("select location_street s, location_city c from writer where id = 2"),
+        ).toEqual([{ s: "Rua RJ", c: "CWB" }]);
+    });
+});

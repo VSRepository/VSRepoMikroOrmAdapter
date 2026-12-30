@@ -35,6 +35,15 @@ All notable changes to this project will be documented in this file.
 - Errors raised when a transaction begins or commits are now converted into `VSRepoAdapterError`: a `DEFERRED` foreign key, a serialization failure on commit or a refused connection. They arrived as the raw driver error
 - More driver errors now have their own code instead of `UNKNOWN`: `VALUE_TOO_LONG` for a text longer than the column, `LOCK_TIMEOUT` for `NOWAIT` on a locked row (PostgreSQL and MySQL), `NOT_NULL_VIOLATION` for an update to `null` on Oracle and `CONNECTION_FAILED` for a refused connection or an unknown host
 - A `TimeoutError` from your own code (e.g. a `fetch` with `AbortSignal.timeout()` inside a transaction) is now returned untouched. It was converted into a `VSRepoAdapterError` with `TIMEOUT`, as if the database had timed out
+- `ignoreCase` now converts the value with the custom type of the field. The filter compared the raw value and **returned the wrong records**, with no error
+- `ignoreCase` now works on a `formula` field and on one inherited from another table (TPT). It failed with an unknown column
+- `_with` on a relation that is the primary key now finds the records when it is inside another relation. It never found anything
+- `select` now accepts a nested `select` in an embedded property: only the requested fields are loaded, and a relation inside of it is loaded too. It came whole, with the relation only as a key
+- `createManyReturning` with `ignoreConflicts` now returns the inserted records when the primary key has a custom type. They were written, but the result came empty
+- `updateManyReturning` now returns the record when it changes its primary key. The record was written, but the result came empty
+- `incrementOne`, `decrementOne`, `multiplyOne` and `divideOne` no longer fail on a `ScalarReference` field (`ref: true`)
+- `exists` now sees the pending changes of the `EntityManager`, as `count` already did
+- The given `db` is now enough for `ignoreCase`, the aggregations and the numeric methods when the adapter was created with the global `EntityManager`. They failed with Mikro ORM's global context error
 
 ## [Unreleased] (Português)
 
@@ -65,6 +74,15 @@ All notable changes to this project will be documented in this file.
 - Os erros ao abrir uma transação ou ao dar commit agora são convertidos em `VSRepoAdapterError`: uma chave estrangeira `DEFERRED`, uma falha de serialização no commit ou uma conexão recusada. Eles chegavam como o erro cru do driver
 - Mais erros do driver agora têm um código próprio em vez de `UNKNOWN`: `VALUE_TOO_LONG` para um texto maior que a coluna, `LOCK_TIMEOUT` para `NOWAIT` numa linha travada (PostgreSQL e MySQL), `NOT_NULL_VIOLATION` para um update com `null` no Oracle e `CONNECTION_FAILED` para uma conexão recusada ou um host inexistente
 - Um `TimeoutError` do seu código (ex: um `fetch` com `AbortSignal.timeout()` dentro de uma transação) agora é devolvido intacto. Ele era convertido em `VSRepoAdapterError` com `TIMEOUT`, como se o banco tivesse demorado
+- `ignoreCase` agora converte o valor com o custom type do campo. O filtro comparava o valor sem conversão e **devolvia os registros errados**, sem erro
+- `ignoreCase` agora funciona em um campo `formula` e em um herdado de outra tabela (TPT). Antes falhava com uma coluna inexistente
+- `_with` em uma relação que é a chave primária agora encontra os registros quando está dentro de outra relação. Ele nunca encontrava nada
+- `select` agora aceita um `select` aninhado em uma propriedade embutida: só os campos pedidos são carregados, e uma relação dentro dela também é carregada. Antes ela vinha inteira, com a relação só como chave
+- `createManyReturning` com `ignoreConflicts` agora devolve os registros inseridos quando a chave primária tem um custom type. Eles eram gravados, mas o resultado vinha vazio
+- `updateManyReturning` agora devolve o registro quando muda a chave primária dele. O registro era gravado, mas o resultado vinha vazio
+- `incrementOne`, `decrementOne`, `multiplyOne` e `divideOne` não falham mais em um campo `ScalarReference` (`ref: true`)
+- `exists` agora enxerga as mudanças pendentes no `EntityManager`, como o `count` já fazia
+- O `db` informado agora basta para `ignoreCase`, as agregações e os métodos numéricos quando o adapter foi criado com o `EntityManager` global. Eles falhavam com o erro de contexto global do Mikro ORM
 
 ---
 
