@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- **Breaking:** creating an adapter for an entity with a composite primary key now throws `NOT_SUPPORTED`. It was never supported, but it wasn't refused either: only the first column was used, so `updateManyReturning` and, on MySQL and MariaDB, `updateMany` and `deleteMany` could **silently change or delete the wrong records**. Give the entity a primary key of its own and a unique constraint on the columns
 - The `customFn` returned by the merge helpers (`mergeCollection`, `concatCollection`, `replaceCollection`, `mergeReference`, `replaceReference` and `replaceScalarReference`) now accepts an `undefined` `target` in its type
 - `vsrepo` peer dependency updated to `^3.0.0-dev.15`
 - `@mikro-orm/sql` peer dependency updated to `^7.2.17`
@@ -18,6 +19,7 @@ All notable changes to this project will be documented in this file.
 
 ### Alterado
 
+- **Breaking:** criar um adapter para uma entidade com chave primária composta agora lança `NOT_SUPPORTED`. Isso nunca foi suportado, mas também não era recusado: só a primeira coluna era usada, então o `updateManyReturning` e, no MySQL e no MariaDB, o `updateMany` e o `deleteMany` podiam **alterar ou apagar os registros errados em silêncio**. Dê à entidade uma chave primária própria e uma restrição de unicidade nas colunas
 - A `customFn` retornada pelos helpers de merge (`mergeCollection`, `concatCollection`, `replaceCollection`, `mergeReference`, `replaceReference` e `replaceScalarReference`) agora aceita `target` `undefined` no tipo
 - A peer dependency `vsrepo` foi atualizada para a `^3.0.0-dev.15`
 - A peer dependency `@mikro-orm/sql` foi atualizada para a `^7.2.17`

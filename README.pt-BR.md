@@ -24,6 +24,7 @@ Implementação de `VSRepoAdapter` para o [VSRepository v3](https://github.com/V
 - [Instalação](#instalação)
 - [Uso básico](#uso-básico)
 - [Config do construtor](#config-do-construtor)
+    - [Chaves primárias compostas](#chaves-primárias-compostas)
 - [Config global](#config-global)
 - [Leitura](#leitura)
     - [`where`](#where)
@@ -105,7 +106,8 @@ Na construção, o adapter lê o metadata da entidade e resolve o provider do ba
 
 - uma `entity` que o Mikro ORM não conhece (não descoberta) lança o próprio `MetadataError` do Mikro ORM;
 - o provider vem de `provider` quando informado; caso contrário é detectado pela plataforma do `EntityManager` (`postgresql`, `mysql`, `sqlite`, `mssql` ou `oracledb`, incluindo MariaDB, libSQL, SQL.js e PGlite). Se a plataforma não for reconhecida (ex.: uma plataforma customizada), a construção lança `NOT_SUPPORTED` — informe `provider` explicitamente nesse caso;
-- um `provider` inválido lança `INVALID_ADAPTER_CONFIG`.
+- um `provider` inválido lança `INVALID_ADAPTER_CONFIG`;
+- uma entidade com chave primária composta lança `NOT_SUPPORTED` (veja [Chaves primárias compostas](#chaves-primárias-compostas)).
 
 | Opção                   | O que faz                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -113,6 +115,27 @@ Na construção, o adapter lê o metadata da entidade e resolve o provider do ba
 | `manyReturningLockMode` | Lock mode da query que seleciona as linhas no `updateManyReturning`, no `deleteManyReturning` e nos métodos numéricos `*ManyReturning`. Veja [Locks](#locks-no-updatemanyreturning-e-no-deletemanyreturning). `LockMode.OPTIMISTIC` não é aceito.                                                                                                                                                                                   |
 | `logLevel`              | Nível mínimo de log do `VSLogger` do adapter. Veja [Logging](#logging).                                                                                                                                                                                                                                                                                                                                                             |
 | `contextName`           | Contexto ao qual o adapter pertence, para aplicações com mais de um banco. Ele define qual [config global](#config-global) é usada e é o `contextName` padrão do repository (veja [Contextos](https://github.com/VSRepository/VSRepository/blob/main/docs/base-methods.pt-BR.md#contextos)).                                                                                                                                        |
+
+### Chaves primárias compostas
+
+O adapter **não suporta entidades com chave primária composta**, incluindo uma chave primária que é chave estrangeira para uma delas: a construção lança `NOT_SUPPORTED`. Dê à entidade uma chave primária própria e uma restrição de unicidade nas colunas:
+
+```typescript
+@Entity()
+@Unique({ properties: ["user", "team"] })
+class Membership {
+    @PrimaryKey()
+    id!: number;
+
+    @ManyToOne(() => User)
+    user!: User;
+
+    @ManyToOne(() => Team)
+    team!: Team;
+}
+```
+
+Isso vale para a entidade passada ao adapter. Relações many-to-many com a tabela intermediária gerenciada pelo Mikro ORM continuam funcionando, mesmo que essa tabela tenha uma chave composta.
 
 ## Config global
 

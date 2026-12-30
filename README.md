@@ -24,6 +24,7 @@
 - [Installation](#installation)
 - [Basic usage](#basic-usage)
 - [Constructor config](#constructor-config)
+    - [Composite primary keys](#composite-primary-keys)
 - [Global config](#global-config)
 - [Reading](#reading)
     - [`where`](#where)
@@ -105,7 +106,8 @@ At construction, the adapter reads the entity metadata and resolves the database
 
 - an `entity` that Mikro ORM doesn't know (not discovered) throws Mikro ORM's own `MetadataError`;
 - the provider comes from `provider` when set; otherwise it's detected from the platform of the `EntityManager` (`postgresql`, `mysql`, `sqlite`, `mssql` or `oracledb`, including MariaDB, libSQL, SQL.js and PGlite). If the platform isn't recognized (e.g. a custom platform), construction throws `NOT_SUPPORTED` — set `provider` explicitly in that case;
-- an invalid `provider` throws `INVALID_ADAPTER_CONFIG`.
+- an invalid `provider` throws `INVALID_ADAPTER_CONFIG`;
+- an entity with a composite primary key throws `NOT_SUPPORTED` (see [Composite primary keys](#composite-primary-keys)).
 
 | Option                  | What it does                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -113,6 +115,27 @@ At construction, the adapter reads the entity metadata and resolves the database
 | `manyReturningLockMode` | Lock mode of the query that selects the rows in `updateManyReturning`, `deleteManyReturning` and the numeric `*ManyReturning` methods. See [Locks](#locks-in-updatemanyreturning-and-deletemanyreturning). `LockMode.OPTIMISTIC` isn't accepted.                                                                                                                                                                                       |
 | `logLevel`              | Minimum log level of the adapter's `VSLogger`. See [Logging](#logging).                                                                                                                                                                                                                                                                                                                                                                |
 | `contextName`           | Context the adapter belongs to, for applications with more than one database. It selects the [global config](#global-config) and is the default `contextName` of the repository (see [Contexts](https://github.com/VSRepository/VSRepository/blob/main/docs/base-methods.md#contexts)).                                                                                                                                                |
+
+### Composite primary keys
+
+The adapter **doesn't support entities with a composite primary key**, including a primary key that is a foreign key to one of them: construction throws `NOT_SUPPORTED`. Give the entity a primary key of its own and a unique constraint on the columns:
+
+```typescript
+@Entity()
+@Unique({ properties: ["user", "team"] })
+class Membership {
+    @PrimaryKey()
+    id!: number;
+
+    @ManyToOne(() => User)
+    user!: User;
+
+    @ManyToOne(() => Team)
+    team!: Team;
+}
+```
+
+This is about the entity given to the adapter. Many-to-many relations whose pivot table is managed by Mikro ORM keep working, even though that table has a composite key.
 
 ## Global config
 

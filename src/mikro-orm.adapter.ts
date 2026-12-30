@@ -88,6 +88,7 @@ export class VSRepoMikroOrmAdapter<
         this.entityMetadata = em.getMetadata(this.entity);
 
         this.pkProp = this.entityMetadata.getPrimaryProp();
+        this.assertSinglePrimaryKey();
 
         this.escapeLikeWildcards = config.escapeLikeWildcards ?? globalConfig.escapeLikeWildcards ?? false;
         this.manyReturningLockMode =
@@ -641,6 +642,22 @@ export class VSRepoMikroOrmAdapter<
         }
 
         return await manager.transactional(fn);
+    }
+
+    /**
+     * O contrato do `vsrepo` (`getPkName`) e o adapter trabalham com uma PK só. Com uma PK composta, usar apenas a primeira
+     * coluna alteraria registros errados em silêncio. Uma PK que é FK para uma entidade de PK composta também é composta:
+     * é uma propriedade só, mas com várias colunas.
+     */
+    private assertSinglePrimaryKey(): void {
+        if (!this.entityMetadata.compositePK && this.pkProp.fieldNames.length === 1) return;
+
+        throw new VSRepoAdapterError(
+            `${this.entityMetadata.className} has a composite primary key, which is not supported by the adapter. ` +
+                `Give it a primary key of its own and a unique constraint on the columns of the composite one.`,
+            AdapterErrorCode.NOT_SUPPORTED,
+            null,
+        );
     }
 
     /** O SQLite e o Oracle só escapam um curinga do `LIKE` com a cláusula `ESCAPE`, que o Mikro ORM não tem. */
