@@ -175,3 +175,207 @@ describe("alignment of the native queries with the EntityManager", () => {
         );
     });
 });
+
+describe("aggregations with relations", () => {
+    class Owner {
+        id!: number;
+        name!: string;
+        price!: number;
+        deleted!: boolean;
+        shelves = new Collection<Shelf>(this);
+    }
+
+    class Shelf {
+        id!: number;
+        deleted!: boolean;
+        owner?: Owner | null;
+    }
+
+    class Item {
+        id!: number;
+        price!: number;
+        name!: string;
+        owner!: Owner;
+        backup?: Owner | null;
+        parent?: Item | null;
+        badge?: Badge | null;
+        parts = new Collection<Part>(this);
+        tags = new Collection<Owner>(this);
+    }
+
+    class Part {
+        id!: number;
+        name!: string;
+        price!: number;
+        deleted!: boolean;
+        item!: Item;
+    }
+
+    class Badge {
+        id!: number;
+        price!: number;
+        item!: Item;
+    }
+
+    const id = { type: "number", primary: true } as const;
+    const number = { type: "number" } as const;
+    const text = { type: "string" } as const;
+    const deleted = { type: "boolean", default: false } as const;
+    const filters = { alive: { name: "alive", cond: { deleted: false }, default: true } };
+
+    const entities = [
+        new EntitySchema<Owner>({
+            class: Owner,
+            filters,
+            properties: {
+                id,
+                name: text,
+                price: number,
+                deleted,
+                shelves: { kind: "1:m", entity: () => Shelf, mappedBy: "owner" },
+            },
+        }),
+        new EntitySchema<Shelf>({
+            class: Shelf,
+            filters,
+            properties: { id, deleted, owner: { kind: "m:1", entity: () => Owner, nullable: true } },
+        }),
+        new EntitySchema<Item>({
+            class: Item,
+            properties: {
+                id,
+                price: number,
+                name: text,
+                owner: { kind: "m:1", entity: () => Owner },
+                backup: { kind: "m:1", entity: () => Owner, nullable: true },
+                parent: { kind: "m:1", entity: () => Item, nullable: true },
+                badge: { kind: "1:1", entity: () => Badge, mappedBy: "item", nullable: true },
+                parts: { kind: "1:m", entity: () => Part, mappedBy: "item" },
+                tags: { kind: "m:n", entity: () => Owner, owner: true },
+            },
+        }),
+        new EntitySchema<Part>({
+            class: Part,
+            filters,
+            properties: {
+                id,
+                name: text,
+                price: number,
+                deleted,
+                item: { kind: "m:1", entity: () => Item },
+            },
+        }),
+        new EntitySchema<Badge>({
+            class: Badge,
+            properties: { id, price: number, item: { kind: "1:1", entity: () => Item, owner: true } },
+        }),
+    ];
+
+    let orm: MikroORM;
+    let queries: string[];
+
+    const items = () => new VSRepoMikroOrmAdapter<Item>(orm.em.fork(), { entity: Item });
+
+    beforeAll(async () => {
+        queries = [];
+        orm = await MikroORM.init({
+            dbName: ":memory:",
+            entities,
+            debug: ["query"],
+            colors: false,
+            logger: message => queries.push(message),
+        });
+        await orm.schema.create();
+
+        const em = orm.em.fork();
+        await em.insertMany(Owner, [
+            { id: 1, name: "o", price: 1000 },
+            { id: 2, name: "o", price: 1000, deleted: true },
+        ] as any);
+        await em.insertMany(Item, [
+            { id: 1, price: 10, name: "a", owner: 1, backup: 2 },
+            { id: 2, price: 10, name: "b", owner: 1, parent: 1 },
+            { id: 3, price: 40, name: "c", owner: 1, parent: 1 },
+            { id: 4, price: 500, name: "d", owner: 2, parent: 1 },
+        ] as any);
+        await em.insertMany(Part, [
+            { id: 1, name: "p", price: 7, item: 1 },
+            { id: 2, name: "p", price: 7, item: 1 },
+            { id: 3, name: "p", price: 7, item: 2 },
+            { id: 4, name: "p", price: 7, item: 3, deleted: true },
+        ] as any);
+        await em.insertMany(Owner, [{ id: 3, name: "x", price: 5 }] as any);
+        await em.insertMany(Shelf, [
+            { id: 1, owner: 1 },
+            { id: 2, owner: 3, deleted: true },
+        ] as any);
+        await em.insertMany(Badge, [
+            { id: 7, price: 3, item: 1 },
+            { id: 8, price: 3, item: 3 },
+        ] as any);
+
+        const item = await em.findOneOrFail(Item, 1, { populate: ["tags"] });
+        item.tags.add(em.getReference(Owner, 1), em.getReference(Owner, 2));
+        await em.flush();
+    });
+
+    afterAll(async () => {
+        await orm.close();
+    });
+
+    it.each([
+        ["no where", undefined, [1, 2, 3]],
+        ["a column of the entity", { price: 10 }, [1, 2]],
+        ["ignoreCase", { name: { contains: "A", ignoreCase: true } }, [1]],
+        ["_with on a many-to-one", { owner: { _with: { name: "o" } } }, [1, 2, 3]],
+        ["_with on a filtered optional relation", { backup: { _with: { name: "o" } } }, []],
+        ["_with on a self relation", { parent: { _with: { price: 10 } } }, [2, 3]],
+        ["a nested _with", { parent: { _with: { owner: { _with: { price: 1000 } } } } }, [2, 3]],
+        ["_some", { parts: { _some: { name: "p" } } }, [1, 2]],
+        ["_none", { parts: { _none: { name: "p" } } }, [3]],
+        ["_some on a many-to-many", { tags: { _some: { name: "o" } } }, [1]],
+        ["the key of an inverse one-to-one", { badge: 7 }, [1]],
+        ["_with on an inverse one-to-one", { badge: { _with: { price: 3 } } }, [1, 3]],
+        ["_without on an inverse one-to-one", { badge: { _without: {} } }, [2]],
+        ["OR with a relation", { OR: [{ id: 3 }, { badge: { _with: { id: 7 } } }] }, [1, 3]],
+        ["NOT with a relation", { NOT: { parent: { _with: { price: 10 } } } }, null],
+    ] as [string, any, number[] | null][])(
+        "should aggregate the records of findMany with %s",
+        async (_, where, ids) => {
+            const found = await items().findMany(where);
+            const prices = found.map(item => item.price);
+            const total = prices.reduce((sum, price) => sum + price, 0);
+
+            if (ids) expect(found.map(item => item.id).sort((a, b) => a - b)).toEqual(ids);
+
+            expect(await items().count(where)).toBe(prices.length);
+            expect(await items().sum("price", where)).toBe(prices.length ? total : null);
+            expect(await items().average("price", where)).toBe(prices.length ? total / prices.length : null);
+            expect(await items().min("price", where)).toBe(prices.length ? Math.min(...prices) : null);
+            expect(await items().max("price", where)).toBe(prices.length ? Math.max(...prices) : null);
+        },
+    );
+
+    it("should follow the 'filters' of adapterOptions on the relations", async () => {
+        const options = { adapterOptions: { filters: false } } as any;
+
+        expect(await items().sum("price", undefined, options)).toBe(560);
+        expect(await items().sum("price", { parts: { _some: { name: "p" } } } as any, options)).toBe(60);
+    });
+
+    it("should apply the filters of a to-many relation when there is no join", async () => {
+        const owners = new VSRepoMikroOrmAdapter<Owner>(orm.em.fork(), { entity: Owner });
+
+        expect(await owners.sum("price", { shelves: { _some: {} } })).toBe(1000);
+        expect(await owners.sum("price", { shelves: { _none: {} } })).toBe(5);
+    });
+
+    it("should only use a subquery when there is a join", async () => {
+        const owners = new VSRepoMikroOrmAdapter<Owner>(orm.em.fork(), { entity: Owner });
+        queries.length = 0;
+        await owners.min("price", { name: "o" });
+
+        expect(queries).toHaveLength(1);
+        expect(queries[0]).not.toMatch(/distinct|\(select/);
+    });
+});

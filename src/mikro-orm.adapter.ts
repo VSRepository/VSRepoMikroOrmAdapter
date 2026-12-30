@@ -39,6 +39,7 @@ import {
     resolveAdapterOptions,
 } from "./resolvers/adapter-options.resolver.js";
 import {
+    QueryHelper,
     Collection,
     EntityKey,
     EntityMetadata,
@@ -1641,6 +1642,30 @@ export class VSRepoMikroOrmAdapter<
         return await this.atomicUpdateManyReturning("/", field, value, where, options);
     }
 
+    /**
+     * Os filtros globais das relations to-one obrigatórias: o `em.find` e o `em.count` deixam de fora os registros cuja
+     * relation obrigatória é excluída por eles (`autoJoinRefsForFilters`).
+     */
+    private async requiredRelationFilters(em: Em, filters: FilterOptions | undefined): Promise<any> {
+        const where: Record<string, unknown> = {};
+
+        if (filters === false || !em.config.get("autoJoinRefsForFilters")) return where;
+
+        for (const prop of this.entityMetadata.relations) {
+            const isOwner =
+                prop.kind === ReferenceKind.MANY_TO_ONE || (prop.kind === ReferenceKind.ONE_TO_ONE && prop.owner);
+
+            if (!isOwner || prop.nullable || prop.object || prop.polymorphic) continue;
+
+            const active = QueryHelper.mergePropertyFilters(prop.filters, filters);
+            const condition = await em.applyFilters(prop.targetMeta!.class, {}, active, "read");
+
+            if (condition && Reflect.ownKeys(condition).length > 0) where[prop.name] = condition;
+        }
+
+        return where;
+    }
+
     private async aggregate(
         operation: "sum" | "avg" | "min" | "max",
         field: NumericKeys<Entity>,
@@ -1660,13 +1685,34 @@ export class VSRepoMikroOrmAdapter<
 
             if (typeof schema === "string") qb.withSchema(schema);
 
-            qb.select(raw(`${operation}(${this.getQuotedColumnName(field)}) as aggregated`)).where(mikroWhere);
+            const column = this.getQuotedColumnName(field);
+            const filterOptions = filters as FilterOptions | undefined;
 
-            // O query builder não faz nenhum dos dois sozinho, ao contrário do `em.count` e do `em.find`.
-            await qb.applyFilters(filters as FilterOptions | undefined);
+            // O query builder não faz nada disto sozinho, ao contrário do `em.count` e do `em.find`.
             await em.tryFlush(this.entity, {});
+            qb.where(mikroWhere);
+            await qb.applyFilters(filterOptions);
+            qb.andWhere(await this.requiredRelationFilters(em, filterOptions));
+            await qb.applyJoinedFilters(em, filterOptions);
 
-            const result = await qb.execute<{ aggregated: unknown }>("get");
+            const aggregateOf = (source: string) => raw(`${operation}(${source}) as aggregated`);
+            let query = qb.select(aggregateOf(column));
+
+            if (Object.keys(qb.state.joins).length > 0) {
+                // Com join, a coluna pode ficar ambígua, registros podem se repetir e o Mikro ORM pode pôr a chave da relation
+                // no `select`. Então agrega sobre uma subquery com um registro por PK. O query builder de fora repete a
+                // condição do discriminador da herança, que por isso também entra nela.
+                const discriminator = this.entityMetadata.root.discriminatorColumn;
+                const fields = new Set([this.pkName, field, ...(discriminator ? [discriminator] : [])]);
+
+                qb.select([...fields] as any, true);
+
+                query = em
+                    .createQueryBuilder(qb as any, "vsrepo_matched", connectionType as any, logging as any)
+                    .select(aggregateOf(`${em.getPlatform().quoteIdentifier("vsrepo_matched")}.${column}`)) as any;
+            }
+
+            const result = await query.execute<{ aggregated: unknown }>("get");
 
             return result.aggregated != null ? Number(result.aggregated) : null;
         });
