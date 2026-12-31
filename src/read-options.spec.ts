@@ -2434,6 +2434,23 @@ describe("relationsOptions of relations that depend on each other", () => {
             expect(ids(ana.articles[0].labels)).toEqual([3, 1, 2]);
         });
 
+        it("should load a nested to-one of a limited relation in the same query", async () => {
+            queries.length = 0;
+
+            const [ana] = await repo(Writer).findMany(
+                { id: 1 },
+                {
+                    relations: { articles: { reviewer: { badge: true } } },
+                    relationsOptions: { articles: { order: { id: "asc" }, pagination: { limit: 2 } } },
+                },
+            );
+
+            expect(queries).toHaveLength(2);
+            expect(ids(ana.articles)).toEqual([1, 2]);
+            expect(ana.articles[0].reviewer).toMatchObject({ name: "Cid", badge: null });
+            expect(ana.articles[1].reviewer).toMatchObject({ name: "Bob", badge: { code: "BBB" } });
+        });
+
         it("should paginate both", async () => {
             const [ana] = await repo(Writer).findMany(
                 { id: 1 },

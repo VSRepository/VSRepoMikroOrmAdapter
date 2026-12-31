@@ -62,8 +62,8 @@ function filtersToOne(loads: RelationLoad[], meta: EntityMetadata<any>): boolean
  * As `loads` na ordem de carga. O filtro de uma to-one não vale para um registro que o EntityManager já tem, então elas
  * vêm primeiro, e as relations sem opções, que poderiam carregar o mesmo registro antes, entram no fim da lista.
  *
- * As sem opções também entram quando os pais são paginados (`isPaginated`): na mesma query, o Mikro ORM aplicaria o limite
- * dos pais às relations m:n deles.
+ * Quando os pais são paginados (`isPaginated`), as sem opções que levam a uma to-many também entram: na mesma query, o Mikro
+ * ORM aplicaria o limite dos pais às relations m:n deles. As demais continuam no `JOIN` da query dos pais.
  */
 function sortLoads(
     loads: RelationLoad[],
@@ -71,11 +71,18 @@ function sortLoads(
     meta: EntityMetadata<any>,
     isPaginated = false,
 ): RelationLoad[] {
-    if (!isPaginated && !filtersToOne(loads, meta)) return loads;
+    const isFiltered = filtersToOne(loads, meta);
+
+    if (!isPaginated && !isFiltered) return loads;
 
     const isFilteredToOne = ({ path, where }: RelationLoad) => !!where && isToOne(propertyAt(meta, path));
+    const leadsToMany = (path: string) =>
+        populate.some(other => isUnder(other, path) && !isToOne(propertyAt(meta, other)));
     const others = pathsOutside(populate, loads).filter(
-        path => !path.includes(".") && propertyAt(meta, path)?.kind !== ReferenceKind.EMBEDDED,
+        path =>
+            !path.includes(".") &&
+            propertyAt(meta, path)?.kind !== ReferenceKind.EMBEDDED &&
+            (isFiltered || leadsToMany(path)),
     );
 
     return [
